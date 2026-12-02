@@ -228,6 +228,11 @@ Deleting a heading does not delete the issue: it comes back at the next sync@com
 
 An issue deleted in Linear leaves the file at the next sync. If its heading holds edits@comma{} notes or subheadings not in Linear@comma{} which can no longer take them@comma{} it moves with them to the archive file (see @ref{Closed issues, , Closed issues}) and the sync log says so; with no archive file it stays in the file.
 
+@vindex org-linear-removal-limit
+A heading whose issue left Linear without being deleted there (it is no longer among the teams' open and recently closed issues) is removed from the file@comma{} unless it holds edits@comma{} notes or subheadings not in Linear@comma{} in which case it stays. Either way@comma{} a heading that holds properties this package did not write (any but @samp{ID} and those starting with @samp{LINEAR_}@comma{} such as another package's link to the task) is not deleted: Linear does not have them@comma{} so it moves to the archive file with them@comma{} and with no archive file it is removed like any other. The sync log names every heading it removes@comma{} archives or keeps.
+
+Linear's answer is not trusted when it empties the file. An answer that cannot be read@comma{} or that holds no data@comma{} ends the sync with an error. And when more than @code{org-linear-removal-limit} issues (20 by default) are missing from Linear's answer@comma{} and they are more than half of the file's@comma{} the sync removes no heading and the log says so: raise the option for one sync if that many issues did leave@comma{} as after a change of @code{org-linear-teams}. (On 1 Dec 2026 an empty answer was read as every issue having left@comma{} and the sync deleted their headings; the next sync made them again from Linear@comma{} without what only the file had held.)
+
 @findex org-linear-browse
 @samp{M-x org-linear-browse} browses the issue at point in Linear@comma{} in the file or the list of your issues.
 

@@ -150,6 +150,11 @@ Deleting a heading does not delete the issue: it comes back at the next sync, wi
 
 An issue deleted in Linear leaves the file at the next sync. If its heading holds edits, notes or subheadings not in Linear, which can no longer take them, it moves with them to the archive file (see [[#h:closed-issues][Closed issues]]) and the sync log says so; with no archive file it stays in the file.
 
+#+vindex: org-linear-removal-limit
+A heading whose issue left Linear without being deleted there (it is no longer among the teams' open and recently closed issues) is removed from the file, unless it holds edits, notes or subheadings not in Linear, in which case it stays. Either way, a heading that holds properties this package did not write (any but =ID= and those starting with =LINEAR_=, such as another package's link to the task) is not deleted: Linear does not have them, so it moves to the archive file with them, and with no archive file it is removed like any other. The sync log names every heading it removes, archives or keeps.
+
+Linear's answer is not trusted when it empties the file. An answer that cannot be read, or that holds no data, ends the sync with an error. And when more than ~org-linear-removal-limit~ issues (20 by default) are missing from Linear's answer, and they are more than half of the file's, the sync removes no heading and the log says so: raise the option for one sync if that many issues did leave, as after a change of ~org-linear-teams~. (On 1 Dec 2026 an empty answer was read as every issue having left, and the sync deleted their headings; the next sync made them again from Linear, without what only the file had held.)
+
 #+findex: org-linear-browse
 =M-x org-linear-browse= browses the issue at point in Linear, in the file or the list of your issues.
 

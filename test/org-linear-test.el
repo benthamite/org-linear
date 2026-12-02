@@ -893,6 +893,67 @@ Each mirrors it into its own file, and the default profile has no teams."
     (should-not (string-match-p "Task one" (org-linear-test--text)))
     (should-not (org-linear-test--archive-text))))
 
+(ert-deftest org-linear-test-answer-without-data-ends-the-sync ()
+  "An answer that cannot be read, or holds no data, ends the sync.
+Read as an empty answer, it said that every issue had left Linear."
+  (dolist (out '("\n200" "{\"data\":null}\n200" "{}\n200" "not json\n200"
+                 "{\"data\":{\"issues\":\"\\ud83d\"}\n200"))
+    (let (called failed)
+      (cl-letf (((symbol-function 'org-linear--fail)
+                 (lambda (&rest args) (setq failed (apply #'format args)))))
+        (org-linear--handle-response
+         "q" nil (lambda (&rest _) (setq called t)) #'ignore nil 0 out ""))
+      (should (string-match-p "held no data" failed))
+      (should-not called)))
+  (let (data)
+    (org-linear--handle-response
+     "q" nil (lambda (answer) (setq data answer)) #'ignore nil 0
+     "{\"data\":{\"issues\":{\"nodes\":[]}}}\n200" "")
+    (should (equal data '((issues (nodes)))))))
+
+(ert-deftest org-linear-test-empty-fetch-removes-no-heading ()
+  "When most of the file's issues are missing from Linear's answer, none is removed."
+  (org-linear-test--with-board
+    (org-linear-test--sync)
+    (let ((before (org-linear-test--text))
+          (org-linear-removal-limit 2)
+          (issues (copy-hash-table org-linear-test--issues)))
+      (clrhash org-linear-test--issues)
+      (org-linear-test--sync)
+      (should (equal (org-linear-test--text) before))
+      (should (string-match-p "Not removed: [0-9]+ of the file's [0-9]+ issues are missing"
+                              (org-linear-test--log)))
+      ;; With the issues back, the next sync changes nothing either.
+      (maphash (lambda (id issue) (puthash id issue org-linear-test--issues)) issues)
+      (org-linear-test--sync)
+      (should (equal (org-linear-test--text) before)))))
+
+(ert-deftest org-linear-test-removed-heading-is-logged ()
+  "A heading removed because its issue left Linear is named in the sync log."
+  (org-linear-test--with-board
+    (org-linear-test--sync)
+    (org-linear-test--edit "i1" 'trashed t)
+    (org-linear-test--sync)
+    (should (string-match-p "Removed \"Task one\": it was deleted in Linear"
+                            (org-linear-test--log)))))
+
+(ert-deftest org-linear-test-heading-with-foreign-properties-archived ()
+  "A leaving issue's heading with properties of another package is archived.
+Linear does not hold them, so a heading made again from Linear lacks them."
+  (org-linear-test--with-board
+    (org-linear-test--sync)
+    (org-linear-test--goto "ENG-1")
+    (org-linear-test--editing (org-entry-put nil "OTHER_SOURCE" "ticket 7"))
+    (save-buffer)
+    (org-linear-test--sync)
+    (org-linear-test--edit "i1" 'trashed t)
+    (org-linear-test--sync)
+    (should-not (string-match-p "Task one" (org-linear-test--text)))
+    (should (string-match-p ":OTHER_SOURCE: ticket 7" (org-linear-test--archive-text)))
+    (should (string-match-p
+             "Archived \"Task one\": it was deleted in Linear, and the heading holds properties not in Linear (OTHER_SOURCE)"
+             (org-linear-test--log)))))
+
 (ert-deftest org-linear-test-deleted-issue-with-edit-archived ()
   "An issue deleted in Linear whose heading holds an unsent edit is archived."
   (org-linear-test--with-board

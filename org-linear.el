@@ -450,6 +450,16 @@ headings vanished count too."
   :type 'integer
   :group 'org-linear)
 
+(defcustom org-linear-removal-limit 20
+  "Most headings one sync removes because their issues left Linear.
+When more issues than this are missing from Linear's answer, and they
+are more than half of the file's, the sync removes none of them and logs
+why: such an answer is far likelier to be wrong than true.  Raise it for
+one sync when that many issues did leave, as after a change of
+`org-linear-teams'."
+  :type 'integer
+  :group 'org-linear)
+
 (defcustom org-linear-project-keywords nil
   "TODO keywords of the headings the in-place layout syncs as projects.
 Such a heading is never an issue.  One that holds tasks or milestones,
@@ -2040,11 +2050,12 @@ whose state only takes Linear's last edit time and description."
             (org-linear--refresh-quiet task)
           (setq ops (nconc ops (org-linear--apply-task
                                 task converted (gethash id comments) projects index))))))
-    (maphash (lambda (id marker)
-               (unless (gethash id seen)
-                 (org-linear--remove-later
-                  id marker (lambda () (org-linear--remove-if-unchanged id marker "left Linear")))))
-             (plist-get index :tasks))
+    (unless (org-linear--too-many-left-p seen index)
+      (maphash (lambda (id marker)
+                 (unless (gethash id seen)
+                   (org-linear--remove-later
+                    id marker (lambda () (org-linear--remove-if-unchanged id marker "left Linear")))))
+               (plist-get index :tasks)))
     (org-linear--prune-archived seen)
     (when hierarchy
       (org-linear--place-all index projects)
@@ -2056,6 +2067,20 @@ whose state only takes Linear's last edit time and description."
       (setq org-linear--rerun t))
     ;; Last, so that the project headings this pass inserted are merged too.
     (append object-ops (org-linear--merge-projects projects index) ops creations)))
+
+(defun org-linear--too-many-left-p (seen index)
+  "Return non-nil, and log why, if too many issues are missing from SEEN.
+SEEN holds the IDs this sync fetched and INDEX the file's headings.  Too
+many is more than `org-linear-removal-limit' and more than half of the
+file's issues: the sync then removes none of them."
+  (let ((all (hash-table-count (plist-get index :tasks)))
+        (left 0))
+    (maphash (lambda (id _) (unless (gethash id seen) (setq left (1+ left))))
+             (plist-get index :tasks))
+    (when (and (> left org-linear-removal-limit) (> (* 2 left) all))
+      (org-linear--log "Not removed: %d of the file's %d issues are missing from Linear's answer, more than `org-linear-removal-limit' (%d); no heading is removed"
+                       left all org-linear-removal-limit)
+      t)))
 
 (defun org-linear--refresh-quiet (task)
   "Record in TASK's state Linear's last edit and description, as a merge would."
@@ -3398,17 +3423,44 @@ That is no edits or notes beyond the last sync and no subheadings."
 (defun org-linear--remove-if-unchanged (id marker reason)
   "Delete the heading at MARKER of issue ID unless it holds anything unsent.
 A heading with unsent edits or notes, or with subheadings of its own,
-stays.  REASON, if non-nil, says why the issue leaves, for the log line
-written when the heading stays."
-  (if (org-linear--holds-nothing-unsent-p id marker)
-      (progn
-        (org-with-point-at marker
-          (delete-region (point) (progn (org-end-of-subtree t t) (point))))
-        (remhash id (org-linear--state-tasks)))
-    (when reason
-      (org-linear--log "Kept \"%s\": it %s, but the heading holds edits, notes or subheadings not in Linear"
-                       (org-with-point-at marker (org-get-heading t t t t))
-                       reason))))
+stays.  One that holds properties this package did not write, which
+Linear does not have and a heading made again from Linear would lack,
+moves to the archive instead, if there is one.  REASON, if non-nil, says
+why the issue leaves, for the sync log, which names every heading that
+is removed, archived or kept."
+  (let ((title (org-with-point-at marker (org-get-heading t t t t)))
+        (foreign (org-linear--foreign-properties marker)))
+    (cond
+     ((not (org-linear--holds-nothing-unsent-p id marker))
+      (when reason
+        (org-linear--log "Kept \"%s\": it %s, but the heading holds edits, notes or subheadings not in Linear"
+                         title reason)))
+     ((and foreign org-linear-archive-file (org-linear--archive-buffer))
+      (org-linear--log "Archived \"%s\": it %s, and the heading holds properties not in Linear (%s)"
+                       title (or reason "leaves") (string-join foreign ", "))
+      (org-linear--archive-heading id marker))
+     (t
+      (when reason
+        (org-linear--log "Removed \"%s\": it %s" title reason))
+      (org-with-point-at marker
+        (delete-region (point) (progn (org-end-of-subtree t t) (point))))
+      (remhash id (org-linear--state-tasks))))))
+
+(defun org-linear--foreign-properties (marker)
+  "Return the names of the properties of the heading at MARKER that are not ours.
+Ours are those whose names start with LINEAR_, and ID, which the heading
+gets whenever it is made.  Any other in the heading's own drawer was
+written by the user or by another package."
+  (org-with-point-at marker
+    (let ((block (org-get-property-block))
+          names)
+      (when block
+        (goto-char (car block))
+        (while (re-search-forward org-property-re (cdr block) t)
+          (let ((name (upcase (match-string-no-properties 2))))
+            (unless (or (string-prefix-p "LINEAR_" name) (equal name "ID"))
+              (push name names)))))
+      (nreverse names))))
 
 (defun org-linear--archive-heading (id marker)
   "Move the heading at MARKER of issue ID to the archive.
@@ -4356,6 +4408,12 @@ CALLBACK, ERRBACK and RETRIED are as in `org-linear--graphql'."
       (org-linear--error errback "%s" (org-linear--error-messages errors)))
      ((not (eql status 200))
       (org-linear--error errback "Linear answered HTTP %s" status))
+     ;; An answer that cannot be read, or that holds no data, says nothing.
+     ;; Read as an empty one, it once said that every issue had left Linear,
+     ;; and the sync deleted their headings (1 Dec 2026).
+     ((null (alist-get 'data json))
+      (org-linear--fail "Linear's answer held no data (HTTP 200, %d characters)"
+                        (length payload)))
      (t (funcall callback (alist-get 'data json))))))
 
 (defun org-linear--transient-failure-p (status errors)
