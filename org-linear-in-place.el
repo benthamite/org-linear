@@ -2688,27 +2688,21 @@ Either can be nil, for none.  REFUSED handles an error."
                    refused)))))
     (if (or (null current) (equal current new))
         (funcall link)
-      (org-linear--graphql
-       (format "query OrgLinearInitiativeRelations {
-  initiativeRelations(first: 250) { pageInfo { hasNextPage endCursor } nodes { %s } } }"
-               org-linear-in-place--relation-fields)
-       nil
-       (lambda (first)
-         (org-linear--rest-pages
-          first 'initiativeRelations org-linear-in-place--relation-fields
-          (lambda (data)
-            (if-let* ((relation (seq-find
-                                 (lambda (r)
-                                   (and (equal (alist-get 'id (alist-get 'relatedInitiative r)) id)
-                                        (equal (alist-get 'id (alist-get 'initiative r)) current)))
-                                 (alist-get 'nodes (alist-get 'initiativeRelations data)))))
-                (org-linear--graphql
-                 "mutation OrgLinearInitiativeUnparent($id: String!) {
+      (org-linear--fetch-all
+       "OrgLinearInitiativeRelations" 'initiativeRelations
+       org-linear-in-place--relation-fields
+       (lambda (relations)
+         (if-let* ((relation (seq-find
+                              (lambda (r)
+                                (and (equal (alist-get 'id (alist-get 'relatedInitiative r)) id)
+                                     (equal (alist-get 'id (alist-get 'initiative r)) current)))
+                              relations)))
+             (org-linear--graphql
+              "mutation OrgLinearInitiativeUnparent($id: String!) {
   initiativeRelationDelete(id: $id) { success } }"
-                 `((id . ,(alist-get 'id relation)))
-                 link refused)
-              (funcall link)))
-          refused))
+              `((id . ,(alist-get 'id relation)))
+              link refused)
+           (funcall link)))
        refused))))
 
 (defun org-linear-in-place--run-object-archive (op next)

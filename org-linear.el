@@ -1420,52 +1420,56 @@ set are fetched too, so that their edits still sync."
 
 (defun org-linear--fetch-meta (callback)
   "Fetch the teams' metadata into `org-linear--meta', then call CALLBACK.
-Every label and project is fetched, a page at a time: a workspace can
-hold more than a page of them, and a label missing from the metadata
-would be created again, which Linear refuses (seen on 2026-11-27, with
-325 labels and one page of 250)."
+Every label and project is fetched, a page at a time and apart from the
+rest: a workspace can hold more than a page of them, and a label missing
+from the metadata would be created again, which Linear refuses (seen on
+2026-11-27, with 325 labels and one page of 250).  Asked for in the
+query of the rest, as they were, the pages make it too complex for
+Linear."
   (org-linear--graphql
-   (format "query OrgLinearMeta($keys: [String!]) {
+   "query OrgLinearMeta($keys: [String!]) {
   viewer { id name }
   teams(filter: { key: { in: $keys } }) { nodes { id key name
     states { nodes { id name type position } }
-    members { nodes { id name } } } }
-  issueLabels(first: 250) { pageInfo { hasNextPage endCursor } nodes { %s } }
-  projects(first: 250) { pageInfo { hasNextPage endCursor } nodes { %s } } }"
-           org-linear--label-fields org-linear--project-fields)
+    members { nodes { id name } } } } }"
    `((keys . ,(vconcat org-linear-teams)))
    (lambda (meta)
-     (org-linear--rest-pages
-      meta 'issueLabels org-linear--label-fields
-      (lambda (meta)
-        (org-linear--rest-pages
-         meta 'projects org-linear--project-fields
-         (lambda (meta)
-           (setq org-linear--meta (org-linear--parse-meta meta))
+     (org-linear--fetch-all
+      "OrgLinearLabels" 'issueLabels org-linear--label-fields
+      (lambda (labels)
+        (org-linear--fetch-all
+         "OrgLinearProjects" 'projects org-linear--project-fields
+         (lambda (projects)
+           (setq org-linear--meta
+                 (org-linear--parse-meta
+                  `((issueLabels . ((nodes . ,labels)))
+                    (projects . ((nodes . ,projects)))
+                    ,@meta)))
            (funcall callback))))))))
 
-(defun org-linear--rest-pages (data field fields callback &optional errback)
-  "Fetch the pages of the connection FIELD of DATA after those it holds.
-FIELD is a symbol, such as `issueLabels', a top-level connection of
-Linear's schema; FIELDS are the fields of its nodes, as in the query that
-gave DATA, which asked for its `pageInfo'.  Call CALLBACK with DATA, whose
-FIELD then holds every node.  ERRBACK is as in `org-linear--graphql'."
-  (let* ((page (alist-get field data))
-         (info (alist-get 'pageInfo page)))
-    (if (not (eq (alist-get 'hasNextPage info) t))
-        (funcall callback data)
-      (org-linear--graphql
-       (format "query OrgLinearMore($after: String) {
-  %s(first: 250, after: $after) { pageInfo { hasNextPage endCursor } nodes { %s } } }"
-               field fields)
-       `((after . ,(alist-get 'endCursor info)))
-       (lambda (more)
-         (let ((next (alist-get field more)))
-           (setf (alist-get field data)
-                 `((nodes . ,(append (alist-get 'nodes page) (alist-get 'nodes next)))
-                   (pageInfo . ,(alist-get 'pageInfo next))))
-           (org-linear--rest-pages data field fields callback errback)))
-       errback))))
+(defconst org-linear--page-size 100
+  "How many nodes `org-linear--fetch-all' asks Linear for at a time.")
+
+(defun org-linear--fetch-all (operation field fields callback &optional errback after acc)
+  "Fetch every node of the connection FIELD, then call CALLBACK with them.
+OPERATION names the query; FIELD is a symbol, a top-level connection of
+Linear's schema such as `issueLabels'; FIELDS are the fields of its
+nodes.  The nodes come a page at a time, from cursor AFTER, onto ACC.
+ERRBACK is as in `org-linear--graphql'."
+  (org-linear--graphql
+   (format "query %s($after: String) {
+  %s(first: %d, after: $after) { pageInfo { hasNextPage endCursor } nodes { %s } } }"
+           operation field org-linear--page-size fields)
+   `((after . ,(or after :null)))
+   (lambda (data)
+     (let* ((page (alist-get field data))
+            (info (alist-get 'pageInfo page))
+            (acc (append acc (alist-get 'nodes page))))
+       (if (eq (alist-get 'hasNextPage info) t)
+           (org-linear--fetch-all operation field fields callback errback
+                                  (alist-get 'endCursor info) acc)
+         (funcall callback acc))))
+   errback))
 
 (defun org-linear--fetch-project-fields (after callback)
   "Add their summary, target date and last edit to the projects in the metadata.

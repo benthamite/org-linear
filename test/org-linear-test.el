@@ -247,6 +247,17 @@ A string is an error message."
          (teams . ((nodes . ,(list team))))
          (issueLabels . ((nodes . ,org-linear-test--labels)))
          (projects . ((nodes . ,projects))))))
+    ;; One page each, of what the metadata of the fake holds.
+    ("OrgLinearLabels"
+     `((issueLabels . ((pageInfo . ((hasNextPage . :false) (endCursor . nil)))
+                       (nodes . ,(alist-get 'nodes (alist-get 'issueLabels
+                                                              (org-linear-test--answer
+                                                               "OrgLinearMeta" nil))))))))
+    ("OrgLinearProjects"
+     `((projects . ((pageInfo . ((hasNextPage . :false) (endCursor . nil)))
+                    (nodes . ,(alist-get 'nodes (alist-get 'projects
+                                                           (org-linear-test--answer
+                                                            "OrgLinearMeta" nil))))))))
     ("OrgLinearIssues"
      (let* ((filter (alist-get 'filter variables))
             (ids (append (alist-get 'in (alist-get 'id filter)) nil))
@@ -2402,16 +2413,20 @@ the first 250, and every sync failed creating one that existed."
       (cl-letf (((symbol-function 'org-linear-test--answer)
                  (lambda (name vars)
                    (pcase name
+                     ;; Linear's first page of labels, as the metadata
+                     ;; query read them before 5c9e815.
                      ("OrgLinearMeta"
                       (let ((answer (funcall orig name vars)))
                         (setf (alist-get 'issueLabels answer)
-                              `((pageInfo . ((hasNextPage . t) (endCursor . "c1")))
-                                (nodes . ,(butlast org-linear-test--labels))))
+                              `((nodes . ,(butlast org-linear-test--labels))))
                         answer))
-                     ("OrgLinearMore"
-                      (should (equal (alist-get 'after vars) "c1"))
-                      `((issueLabels . ((pageInfo . ((hasNextPage . :false) (endCursor . "c2")))
-                                        (nodes . ,(last org-linear-test--labels))))))
+                     ("OrgLinearLabels"
+                       (if (memq (alist-get 'after vars) '(nil :null))
+                           `((issueLabels . ((pageInfo . ((hasNextPage . t) (endCursor . "c1")))
+                                             (nodes . ,(butlast org-linear-test--labels)))))
+                         (should (equal (alist-get 'after vars) "c1"))
+                         `((issueLabels . ((pageInfo . ((hasNextPage . :false) (endCursor . "c2")))
+                                           (nodes . ,(last org-linear-test--labels)))))))
                      (_ (funcall orig name vars))))))
         (org-linear-test--sync)))
     (should-not (seq-some (lambda (call)
