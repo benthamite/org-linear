@@ -1396,17 +1396,8 @@ It does when `org-linear-milestone-keywords' is set."
   "Fetch the teams' metadata and issues, then call CALLBACK with them.
 Issues whose headings are in BUFFER but which fall outside the fetched
 set are fetched too, so that their edits still sync."
-  (org-linear--graphql
-   "query OrgLinearMeta($keys: [String!]) {
-  viewer { id name }
-  teams(filter: { key: { in: $keys } }) { nodes { id key name
-    states { nodes { id name type position } }
-    members { nodes { id name } } } }
-  issueLabels(first: 250) { nodes { id name team { id } } }
-  projects(first: 250) { nodes { id name url teams { nodes { id } } } } }"
-   `((keys . ,(vconcat org-linear-teams)))
-   (lambda (meta)
-     (setq org-linear--meta (org-linear--parse-meta meta))
+  (org-linear--fetch-meta
+   (lambda ()
      (org-linear--fetch-project-fields
       nil
       (lambda ()
@@ -1420,6 +1411,61 @@ set are fetched too, so that their edits still sync."
                buffer issues
                (lambda (all)
                  (funcall callback (org-linear--normalize all)))))))))))))
+
+(defconst org-linear--label-fields "id name team { id }"
+  "The fields of a label that the metadata holds.")
+
+(defconst org-linear--project-fields "id name url teams { nodes { id } }"
+  "The fields of a project that the metadata holds.")
+
+(defun org-linear--fetch-meta (callback)
+  "Fetch the teams' metadata into `org-linear--meta', then call CALLBACK.
+Every label and project is fetched, a page at a time: a workspace can
+hold more than a page of them, and a label missing from the metadata
+would be created again, which Linear refuses (seen on 2026-11-27, with
+325 labels and one page of 250)."
+  (org-linear--graphql
+   (format "query OrgLinearMeta($keys: [String!]) {
+  viewer { id name }
+  teams(filter: { key: { in: $keys } }) { nodes { id key name
+    states { nodes { id name type position } }
+    members { nodes { id name } } } }
+  issueLabels(first: 250) { pageInfo { hasNextPage endCursor } nodes { %s } }
+  projects(first: 250) { pageInfo { hasNextPage endCursor } nodes { %s } } }"
+           org-linear--label-fields org-linear--project-fields)
+   `((keys . ,(vconcat org-linear-teams)))
+   (lambda (meta)
+     (org-linear--rest-pages
+      meta 'issueLabels org-linear--label-fields
+      (lambda (meta)
+        (org-linear--rest-pages
+         meta 'projects org-linear--project-fields
+         (lambda (meta)
+           (setq org-linear--meta (org-linear--parse-meta meta))
+           (funcall callback))))))))
+
+(defun org-linear--rest-pages (data field fields callback &optional errback)
+  "Fetch the pages of the connection FIELD of DATA after those it holds.
+FIELD is a symbol, such as `issueLabels', a top-level connection of
+Linear's schema; FIELDS are the fields of its nodes, as in the query that
+gave DATA, which asked for its `pageInfo'.  Call CALLBACK with DATA, whose
+FIELD then holds every node.  ERRBACK is as in `org-linear--graphql'."
+  (let* ((page (alist-get field data))
+         (info (alist-get 'pageInfo page)))
+    (if (not (eq (alist-get 'hasNextPage info) t))
+        (funcall callback data)
+      (org-linear--graphql
+       (format "query OrgLinearMore($after: String) {
+  %s(first: 250, after: $after) { pageInfo { hasNextPage endCursor } nodes { %s } } }"
+               field fields)
+       `((after . ,(alist-get 'endCursor info)))
+       (lambda (more)
+         (let ((next (alist-get field more)))
+           (setf (alist-get field data)
+                 `((nodes . ,(append (alist-get 'nodes page) (alist-get 'nodes next)))
+                   (pageInfo . ,(alist-get 'pageInfo next))))
+           (org-linear--rest-pages data field fields callback errback)))
+       errback))))
 
 (defun org-linear--fetch-project-fields (after callback)
   "Add their summary, target date and last edit to the projects in the metadata.

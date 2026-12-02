@@ -667,17 +667,8 @@ KEYWORD its TODO keyword.  NODE is its node, or nil without a hierarchy."
   "Fetch the metadata and the issues the sync needs, then CALLBACK with them.
 These are the issues changed since the last sync, or all open ones the
 first time, and those whose headings the scan found."
-  (org-linear--graphql
-   "query OrgLinearMeta($keys: [String!]) {
-  viewer { id name }
-  teams(filter: { key: { in: $keys } }) { nodes { id key name
-    states { nodes { id name type position } }
-    members { nodes { id name } } } }
-  issueLabels(first: 250) { nodes { id name team { id } } }
-  projects(first: 250) { nodes { id name url teams { nodes { id } } } } }"
-   `((keys . ,(vconcat org-linear-teams)))
-   (lambda (meta)
-     (setq org-linear--meta (org-linear--parse-meta meta))
+  (org-linear--fetch-meta
+   (lambda ()
      (org-linear--fetch-issues
       (org-linear-in-place--filter) nil nil
       (lambda (issues)
@@ -2679,6 +2670,10 @@ can be in several initiatives.  REFUSED handles an error."
        `((id . ,stale))
        link refused))))
 
+(defconst org-linear-in-place--relation-fields
+  "id initiative { id } relatedInitiative { id }"
+  "The fields of an initiative relation that reparenting an initiative reads.")
+
 (defun org-linear-in-place--reparent-initiative (id new current then refused)
   "Make NEW the parent of the initiative ID instead of CURRENT; then call THEN.
 Either can be nil, for none.  REFUSED handles an error."
@@ -2694,21 +2689,26 @@ Either can be nil, for none.  REFUSED handles an error."
     (if (or (null current) (equal current new))
         (funcall link)
       (org-linear--graphql
-       "query OrgLinearInitiativeRelations {
-  initiativeRelations(first: 250) { nodes { id initiative { id } relatedInitiative { id } } } }"
+       (format "query OrgLinearInitiativeRelations {
+  initiativeRelations(first: 250) { pageInfo { hasNextPage endCursor } nodes { %s } } }"
+               org-linear-in-place--relation-fields)
        nil
-       (lambda (data)
-         (if-let* ((relation (seq-find
-                              (lambda (r)
-                                (and (equal (alist-get 'id (alist-get 'relatedInitiative r)) id)
-                                     (equal (alist-get 'id (alist-get 'initiative r)) current)))
-                              (alist-get 'nodes (alist-get 'initiativeRelations data)))))
-             (org-linear--graphql
-              "mutation OrgLinearInitiativeUnparent($id: String!) {
+       (lambda (first)
+         (org-linear--rest-pages
+          first 'initiativeRelations org-linear-in-place--relation-fields
+          (lambda (data)
+            (if-let* ((relation (seq-find
+                                 (lambda (r)
+                                   (and (equal (alist-get 'id (alist-get 'relatedInitiative r)) id)
+                                        (equal (alist-get 'id (alist-get 'initiative r)) current)))
+                                 (alist-get 'nodes (alist-get 'initiativeRelations data)))))
+                (org-linear--graphql
+                 "mutation OrgLinearInitiativeUnparent($id: String!) {
   initiativeRelationDelete(id: $id) { success } }"
-              `((id . ,(alist-get 'id relation)))
-              link refused)
-           (funcall link)))
+                 `((id . ,(alist-get 'id relation)))
+                 link refused)
+              (funcall link)))
+          refused))
        refused))))
 
 (defun org-linear-in-place--run-object-archive (op next)

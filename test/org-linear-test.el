@@ -311,11 +311,17 @@ A string is an error message."
            (puthash (alist-get 'id variables) issue org-linear-test--issues)
            '((issueArchive . ((success . t))))))))
     ("OrgLinearLabel"
-     (let ((label `((id . ,(format "l-new-%d" (cl-incf org-linear-test--clock)))
-                    (name . ,(alist-get 'name (alist-get 'input variables)))
-                    (team . nil))))
-       (setq org-linear-test--labels (append org-linear-test--labels (list label)))
-       `((issueLabelCreate . ((success . t) (issueLabel . ,label))))))
+     (let* ((name (alist-get 'name (alist-get 'input variables)))
+            (label `((id . ,(format "l-new-%d" (cl-incf org-linear-test--clock)))
+                     (name . ,name)
+                     (team . nil))))
+       ;; As Linear does, a name a workspace label already has is refused.
+       (if (seq-some (lambda (old) (and (equal (alist-get 'name old) name)
+                                        (null (alist-get 'team old))))
+                     org-linear-test--labels)
+           "duplicate label name"
+         (setq org-linear-test--labels (append org-linear-test--labels (list label)))
+         `((issueLabelCreate . ((success . t) (issueLabel . ,label)))))))
     (_ (or (org-linear-test--answer-object name variables)
            (format "unknown operation %s" name)))))
 
@@ -2383,6 +2389,39 @@ FILES is an alist of (NAME . TEXT).  The fake board is the usual one."
 (defconst org-linear-test--health
   "* Health\n** TODO Book dentist\nCall before noon.\n** TODO Private thing :private:\n** DONE Old thing\n** Plain heading\n"
   "A note file with one task to sync.")
+
+(ert-deftest org-linear-test-in-place-labels-past-the-first-page ()
+  "A file label on a later page of Linear's labels is found, not created again.
+On 2026-11-27 the personal workspace had 325 labels, the metadata read
+the first 250, and every sync failed creating one that existed."
+  (org-linear-test--with-notes `(("health.org" . ,org-linear-test--health))
+    (setq org-linear-test--labels
+          (append org-linear-test--labels
+                  '(((id . "l-health") (name . "file:health") (team . nil)))))
+    (let ((orig (symbol-function 'org-linear-test--answer)))
+      (cl-letf (((symbol-function 'org-linear-test--answer)
+                 (lambda (name vars)
+                   (pcase name
+                     ("OrgLinearMeta"
+                      (let ((answer (funcall orig name vars)))
+                        (setf (alist-get 'issueLabels answer)
+                              `((pageInfo . ((hasNextPage . t) (endCursor . "c1")))
+                                (nodes . ,(butlast org-linear-test--labels))))
+                        answer))
+                     ("OrgLinearMore"
+                      (should (equal (alist-get 'after vars) "c1"))
+                      `((issueLabels . ((pageInfo . ((hasNextPage . :false) (endCursor . "c2")))
+                                        (nodes . ,(last org-linear-test--labels))))))
+                     (_ (funcall orig name vars))))))
+        (org-linear-test--sync)))
+    (should-not (seq-some (lambda (call)
+                            (equal (alist-get 'name (alist-get 'input (cdr call))) "file:health"))
+                          (org-linear-test--calls-ever "OrgLinearLabel")))
+    (should-not (string-match-p "duplicate label name" (org-linear-test--log)))
+    (let ((issue (org-linear-test--issue-titled "Book dentist")))
+      (should issue)
+      (should (member "l-health" (mapcar (lambda (l) (alist-get 'id l))
+                                         (alist-get 'nodes (alist-get 'labels issue))))))))
 
 (ert-deftest org-linear-test-in-place-first-sync ()
   "A first sync creates issues for headings and adds Linear's issues to the inbox."
