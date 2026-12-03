@@ -4529,20 +4529,21 @@ remembered as refused."
 (defun org-linear--run-process (command input callback)
   "Run COMMAND asynchronously, feeding it INPUT if non-nil.
 Call CALLBACK with the exit code, the output and the error output.  An
-error in CALLBACK ends the sync instead of leaving it running: the sync
-of the profile CALLBACK runs in, not that of the default profile.
-COMMAND runs in the temporary directory: a sync starts in whatever
-buffer is current, whose own directory may no longer exist, and no
-process starts in a missing one."
+error in CALLBACK, or in other code that runs while the answer is read,
+ends the sync instead of leaving it running: the sync of the profile
+CALLBACK runs in, not that of the default profile.  COMMAND runs in the
+temporary directory: a sync starts in whatever buffer is current, whose
+own directory may no longer exist, and no process starts in a missing
+one."
   (let* ((default-directory temporary-file-directory)
-         (callback (org-linear--bound
-                    (lambda (&rest args)
-                      (org-linear--ending-sync-on-failure
-                        (org-linear--note-progress
-                         (format "%s answered" (file-name-nondirectory (car command))))
-                        (apply callback args)))))
          (out (generate-new-buffer " *org-linear-out*"))
          (err (generate-new-buffer " *org-linear-err*"))
+         (finish (org-linear--bound
+                  (lambda (process)
+                    (org-linear--ending-sync-on-failure
+                      (unwind-protect
+                          (org-linear--answer-process process out err command callback)
+                        (org-linear--kill-process-buffers out err))))))
          (proc (make-process
                 :name "org-linear"
                 :buffer out
@@ -4553,16 +4554,35 @@ process starts in a missing one."
                 :sentinel
                 (lambda (process _event)
                   (unless (process-live-p process)
-                    (let ((stderr-proc (get-buffer-process err)))
-                      (when stderr-proc (accept-process-output stderr-proc 0.1)))
-                    (let ((code (process-exit-status process))
-                          (stdout (with-current-buffer out (buffer-string)))
-                          (stderr (with-current-buffer err (buffer-string))))
-                      (kill-buffer out)
-                      (kill-buffer err)
-                      (funcall callback code stdout stderr)))))))
+                    (funcall finish process))))))
     (when input (process-send-string proc input))
     (process-send-eof proc)))
+
+(defun org-linear--answer-process (process out err command callback)
+  "Call CALLBACK with PROCESS's exit code and the text in buffers OUT and ERR.
+COMMAND names the step for the progress record.  Reading the error
+output, and killing the buffers, can run other processes' sentinels,
+whose errors propagate here when `debug-on-error' is on; so the callback
+runs before the buffers are killed, and the caller ends the sync if
+anything signals (2026-12-02: a failed sentinel elsewhere stalled a sync
+until it was ended by hand)."
+  (when-let* ((stderr-proc (get-buffer-process err)))
+    (accept-process-output stderr-proc 0.1))
+  (let ((code (process-exit-status process))
+        (stdout (with-current-buffer out (buffer-string)))
+        (stderr (with-current-buffer err (buffer-string))))
+    (org-linear--note-progress
+     (format "%s answered" (file-name-nondirectory (car command))))
+    (funcall callback code stdout stderr)))
+
+(defun org-linear--kill-process-buffers (&rest buffers)
+  "Kill BUFFERS, logging instead of signaling if killing one fails.
+Killing a buffer can run other code, such as sentinels, that fails."
+  (dolist (buffer buffers)
+    (condition-case failure
+        (kill-buffer buffer)
+      (error (org-linear--log "Error while killing %s: %s"
+                              (buffer-name buffer) (error-message-string failure))))))
 
 ;;;; Logging
 

@@ -1436,6 +1436,38 @@ Linear does not hold them, so a heading made again from Linear lacks them."
     (should-not (org-linear--with-profile 'work org-linear--busy))
     (should (string-match-p "Boom" (org-linear--with-profile 'work (org-linear-test--log))))))
 
+(ert-deftest org-linear-test-foreign-error-while-finishing-a-request ()
+  "An error from other code while a request finishes still ends the step.
+Killing a request's buffers can run other processes' sentinels, and with
+`debug-on-error' on their errors propagate through the killing code; on
+2026-12-02 one cut the request's sentinel short before its callback ran,
+and the sync stalled until ended by hand."
+  (org-linear-test--with-profiles
+    (let ((debug-on-error t)
+          (calls 0)
+          (raised nil))
+      (cl-flet ((raise-once ()
+                  (when (and (not raised) (string-prefix-p " *org-linear-" (buffer-name)))
+                    (setq raised t)
+                    (error "Another package's sentinel failed"))))
+        (add-hook 'kill-buffer-hook #'raise-once)
+        (unwind-protect
+            (progn
+              (org-linear--with-profile 'work
+                (setq org-linear--busy t)
+                (org-linear--run-process (list "sh" "-c" "echo x >&2; exit 6") nil
+                                         (lambda (&rest _)
+                                           (cl-incf calls)
+                                           (org-linear--finish))))
+              (let ((deadline (+ (float-time) 10)))
+                (while (and (org-linear--with-profile 'work org-linear--busy)
+                            (< (float-time) deadline))
+                  (accept-process-output nil 0.05))))
+          (remove-hook 'kill-buffer-hook #'raise-once)))
+      (should raised)
+      (should (= calls 1))
+      (should-not (org-linear--with-profile 'work org-linear--busy)))))
+
 ;;;; Talking to Linear
 
 (ert-deftest org-linear-test-key-stays-off-the-command-line ()
