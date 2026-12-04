@@ -180,6 +180,10 @@ file leaves right after the sync that sends the change."
 A \"%s\" in the name stands for the name of `org-linear-file' without its
 directory and extension, and a relative name is relative to that file's
 directory: the default gives \"linear-archive.org\" next to \"linear.org\".
+When the mirror is split into files of their own per project (see
+`org-linear-project-files-directory'), each file has an archive of its
+own: \"%s\" stands for that file's name and a relative name is relative to
+the directory, so that \"archive/%s.org\" keeps the archives apart.
 Issues are filed under their project's heading, with Org's archive
 properties, as `org-archive-subtree' does.  When nil, closed issues are
 deleted from the file instead, unless their heading holds something not
@@ -319,9 +323,10 @@ once its stall has been reported.")
   "Non-nil while the sync itself saves the file.")
 
 (defvar org-linear--archive nil
-  "The archive's buffer while a sync applies its changes.
-`unknown' until a closed issue first needs it; then the buffer, or nil
-when the archive cannot take issues in this sync.")
+  "The archives a sync or a command may file issues in now, or nil if none.
+A list whose car is t and whose cdr is an alist from each archive's file
+name to its buffer, or to nil when that archive cannot take issues now.
+An archive is opened when an issue first needs it.")
 
 (defvar org-linear--stats nil
   "Counts for the sync in progress, a plist.")
@@ -499,7 +504,12 @@ file of the current buffer, if it is an Org file."
 
 (defcustom org-linear-project-files-directory nil
   "Directory in which each project with no parent gets a file of its own.
-With it set, `org-linear-project-create' does not use
+In the mirror layout, setting it splits the mirror: each top-level
+heading, a project or \"No project\", is kept in a file of its own in
+this directory, named as below, instead of in `org-linear-file'.
+Every \".org\" file directly in the directory, other than the archives
+\(see `org-linear-archive-file'), belongs to the mirror.  In the in-place
+layout, with it set, `org-linear-project-create' does not use
 `org-linear-project-file': it puts such a project in NAME.org in this
 directory, which it creates when missing.  NAME is the name of the
 project's directory, without leading dots, when the project names one
@@ -816,8 +826,13 @@ asks first if the sync is still making progress.  PROFILE is as in
     (org-linear--start-mirror)))
 
 (defun org-linear--start-mirror ()
-  "Start a sync of the mirror layout: save the file, then fetch the issues."
-  (let ((buffer (org-linear--buffer)))
+  "Start a sync of the mirror layout: save the file, then fetch the issues.
+A split mirror's files with unsaved edits are saved before it is read."
+  (when (org-linear--split-p)
+    (mapc #'org-linear--save (org-linear--mirror-buffers)))
+  (let ((buffer (if (org-linear--split-p)
+                    (org-linear--split-buffer t)
+                  (org-linear--buffer))))
     (with-current-buffer buffer
       (when (buffer-modified-p)
         (org-linear--save buffer)))
@@ -842,14 +857,14 @@ when `org-agenda-sticky' would reuse it, and it then syncs, as
     (kill-buffer sticky))
   (setq org-linear--agenda-project-width
         (org-linear--longest-project-name (org-linear--buffer)))
-  (let* ((file (org-linear--ensure-file))
+  (let* ((files (org-linear--mirror-files))
          (keywords (with-current-buffer (org-linear--buffer) org-todo-keywords-1))
          (blocks (cl-loop for (header . keyword) in org-linear-my-issues-sections
                           when (member keyword keywords)
                           collect `(todo ,keyword ((org-agenda-overriding-header ,header)))))
          (org-agenda-custom-commands
           `(("L" "Linear: my issues" ,blocks
-             ((org-agenda-files ',(list file))
+             ((org-agenda-files ',files)
               (org-agenda-skip-function-global #'org-linear-agenda-skip)
               (org-agenda-prefix-format '((todo . " %(org-linear--agenda-context) ")))
               (org-agenda-todo-keyword-format "")
@@ -899,13 +914,16 @@ its new section at once.  Refiling an issue asks only for a project, as
 
 (defun org-linear--list-setup ()
   "Set up the agenda buffer being built as the list of your issues.
-Killing the buffer of `org-linear-file' kills the list too, since its
-lines would no longer lead to any heading."
+Killing the buffer of `org-linear-file', or of a file of a split mirror,
+kills the list too, since its lines would no longer lead to any heading."
   (setq org-linear--list-buffer (current-buffer))
   (org-linear--apply-faces)
   (org-linear-my-issues-mode 1)
-  (with-current-buffer (org-linear--buffer)
-    (add-hook 'kill-buffer-hook #'org-linear--kill-list nil t)))
+  (dolist (buffer (if (org-linear--split-p)
+                     (org-linear--mirror-buffers)
+                   (list (org-linear--buffer))))
+    (with-current-buffer buffer
+      (add-hook 'kill-buffer-hook #'org-linear--kill-list nil t))))
 
 (defun org-linear--apply-faces ()
   "Give each stretch of the agenda with an `org-linear-face' property that face."
@@ -1044,13 +1062,30 @@ argument ARG, it calls those instead."
       (call-interactively (if (derived-mode-p 'org-agenda-mode)
                               #'org-agenda-refile
                             #'org-refile))
-    (let* ((marker (org-linear--issue-at-point))
+    (let* ((marker (org-linear--split-marker (org-linear--issue-at-point)))
            (choice (org-linear--read-project marker)))
       (org-linear--move-and-save marker (cdr choice))
       (when (derived-mode-p 'org-agenda-mode)
         (org-agenda-redo t)
         (org-linear--goto-list-issue marker))
       (message "Moved to %s" (car choice)))))
+
+(defun org-linear--split-marker (marker)
+  "Return MARKER, or in a split mirror its heading's marker in the whole mirror.
+A heading moves from one file to another only in the buffer built from
+the files, `org-linear--buffer'."
+  (if (or (not (org-linear--split-p))
+          (with-current-buffer (marker-buffer marker) (org-linear--composite-p)))
+      marker
+    (let ((id (or (org-entry-get marker "LINEAR_UUID")
+                  (user-error "Sync this issue first"))))
+      (with-current-buffer (org-linear--buffer)
+        (org-with-wide-buffer
+         (goto-char (point-min))
+         (if (re-search-forward (concat "^[ \t]*:LINEAR_UUID:[ \t]+" (regexp-quote id) "[ \t]*$")
+                                nil t)
+             (org-linear--marker)
+           (user-error "Save the file and sync first")))))))
 
 (defun org-linear--issue-at-point ()
   "Return a marker at the issue at point, in the file or an agenda.
@@ -1133,7 +1168,7 @@ and no milestone, or else in LINEAR_PARENT."
              (org-linear--want marker :milestone nil)
              (org-linear--place-all index (org-linear--projects)))
          (org-linear--move-to-project marker project (org-linear--projects) index))))
-    (save-buffer)))
+    (org-linear--save-and-sync)))
 
 ;;;###autoload
 (defun org-linear-show-log ()
@@ -1144,9 +1179,17 @@ and no milestone, or else in LINEAR_PARENT."
 
 ;;;###autoload
 (defun org-linear-visit ()
-  "Visit `org-linear-file'."
+  "Visit `org-linear-file', or a file of the split mirror that you choose."
   (interactive)
-  (find-file (org-linear--ensure-file)))
+  (find-file
+   (if (org-linear--split-p)
+       (let* ((files (org-linear--split-files))
+              (names (mapcar #'file-name-base files)))
+         (unless files
+           (user-error "The mirror has no files yet; sync first"))
+         (nth (seq-position names (completing-read "Visit project file: " names nil t))
+              files))
+     (org-linear--ensure-file))))
 
 (defconst org-linear--unsent-refusal "holds edits or notes not yet in Linear; sync first"
   "Why an issue with unsent changes is not archived.")
@@ -1158,6 +1201,7 @@ The sync then leaves it out of the file unless it is reopened.  On a
 heading that is not an issue, archive it as `org-archive-subtree' does."
   (interactive)
   (if-let* ((id (and org-linear-archive-file (org-linear--file-p)
+                     (not (org-linear--composite-p))
                      (org-entry-get nil "LINEAR_UUID"))))
       (let ((marker (org-linear--marker)))
         (org-linear--check-can-archive)
@@ -1182,7 +1226,9 @@ Issues whose headings hold edits or notes not yet in Linear stay."
                (org-with-wide-buffer (save-excursion (plist-get (org-linear--index) :tasks))))
       (org-linear--archive-issues (sort closed (lambda (a b) (< (cdr a) (cdr b)))))
       (message "Archived %d closed issues to %s%s" (length closed)
-               (abbreviate-file-name (org-linear--archive-file-name))
+               (if (org-linear--split-p)
+                   "their projects' archives"
+                 (abbreviate-file-name (org-linear--archive-file-name)))
                (if (> unsent 0)
                    (format "; %d with edits not yet in Linear stayed" unsent)
                  "")))))
@@ -1221,15 +1267,17 @@ Issues whose headings hold edits or notes not yet in Linear stay."
   "Archive ISSUES, a list of (ID . MARKER), and save what changed.
 The file is saved only if it had no unsaved edits before."
   (when issues
-    (let ((org-linear--archive (org-linear--open-archive))
+    (let ((org-linear--archive (list t))
           (clean (not (buffer-modified-p))))
-      (unless org-linear--archive
-        (user-error "Not archived: the archive has unsaved edits or changed on disk"))
+      (dolist (issue issues)
+        (unless (org-linear--archive-buffer (cdr issue))
+          (user-error "Not archived: %s has unsaved edits or changed on disk"
+                      (abbreviate-file-name (org-linear--archive-file-name (cdr issue))))))
       (let ((mark-active nil)
             (org-loop-over-headlines-in-active-region nil))
         (dolist (issue issues)
           (org-linear--archive-heading (car issue) (cdr issue))))
-      (org-linear--save org-linear--archive)
+      (org-linear--save-archives)
       (org-linear--save-state)
       (when clean
         (org-linear--save (current-buffer))))))
@@ -1282,7 +1330,7 @@ The file is saved only if it had no unsaved edits before."
         (push (cons name (run-with-timer 60 org-linear-pull-interval
                                          (org-linear--bound #'org-linear--timer-sync)))
               org-linear--timers)
-        (when-let* ((buffer (find-buffer-visiting org-linear-file)))
+        (dolist (buffer (org-linear--mirror-buffers))
           (with-current-buffer buffer
             (setq org-linear--buffer-profile name)
             (org-linear-file-mode 1)))))))
@@ -1328,10 +1376,10 @@ project, as `org-linear-set-project' does.
 In the in-place layout, a background sync never makes the first import,
 which reads every file and creates many issues: start that one yourself
 with `org-linear-sync'."
-  (let ((buffer (and (not (eq org-linear-layout 'in-place))
-                     (find-buffer-visiting org-linear-file))))
+  (let ((buffers (and (not (eq org-linear-layout 'in-place))
+                      (org-linear--mirror-buffers))))
     (cond
-     ((and buffer (buffer-modified-p buffer)))
+     ((seq-some #'buffer-modified-p buffers))
      ((org-linear--first-import-pending-p)
       (org-linear--log "Not synced in the background: start the first in-place import with M-x org-linear-sync"))
      (t (org-linear-sync)))))
@@ -1344,12 +1392,17 @@ with `org-linear-sync'."
 
 (defun org-linear--file-p ()
   "Return non-nil if the current buffer visits `org-linear-file'.
-An in-place profile has no such file, even when it inherits the option."
+In a split mirror, that is one of its files, or the buffer built from
+them.  An in-place profile has no such file, even when it inherits the
+option."
   (and (not (eq org-linear-layout 'in-place))
-       buffer-file-name
-       (string= (file-name-nondirectory buffer-file-name)
-                (file-name-nondirectory org-linear-file))
-       (file-equal-p buffer-file-name org-linear-file)))
+       (if (org-linear--split-p)
+           (or (org-linear--composite-p)
+               (org-linear--split-file-p buffer-file-name))
+         (and buffer-file-name
+              (string= (file-name-nondirectory buffer-file-name)
+                       (file-name-nondirectory org-linear-file))
+              (file-equal-p buffer-file-name org-linear-file)))))
 
 ;;;; Agenda
 
@@ -1944,7 +1997,8 @@ The file is read in slices first, which change nothing; then Linear's
 changes are applied at once, so that the file and the sync state never
 disagree."
   (cond
-   ((buffer-modified-p buffer)
+   ((or (buffer-modified-p buffer)
+        (and (org-linear--split-p) (org-linear--split-stale-p buffer)))
     (org-linear--log "Not applied: the file has unsaved edits; save it to sync")
     (org-linear--finish))
    ((not (verify-visited-file-modtime buffer))
@@ -1958,16 +2012,15 @@ disagree."
 (defun org-linear--apply-and-send (buffer data converted index quiet views)
   "Apply DATA, with CONVERTED texts, to BUFFER, save it, and send the edits.
 INDEX, QUIET and VIEWS are what `org-linear--read-in-slices' read."
-  (let ((org-linear--archive 'unknown)
+  (let ((org-linear--archive (list t))
         (org-linear--views views)
         ops)
     (with-current-buffer buffer
       (setq ops (org-linear--with-sync-edits
                  (lambda () (org-linear--apply data converted index quiet)))))
-    ;; The archive first: a save cut short then leaves an issue in both
+    ;; The archives first: a save cut short then leaves an issue in both
     ;; files rather than in neither.
-    (when (bufferp org-linear--archive)
-      (org-linear--save org-linear--archive))
+    (org-linear--save-archives)
     (org-linear--save buffer)
     (org-linear--save-state)
     (org-linear--run-ops ops)))
@@ -2012,7 +2065,10 @@ Org text."
                                    quiet views)))
          t)))
      (lambda ()
-       (if changed
+       (if (or changed
+               (and (buffer-live-p buffer)
+                    (with-current-buffer buffer (org-linear--composite-p))
+                    (org-linear--split-stale-p buffer)))
            (progn
              (org-linear--log "Not applied: the file changed while the sync read it; the next sync applies Linear's changes")
              (org-linear--finish))
@@ -3457,7 +3513,7 @@ to `org-linear-archive-file' with all of them; with no archive file it
 stays, and the sync log says so."
   (if (or (null org-linear-archive-file)
           (org-linear--holds-nothing-unsent-p id marker)
-          (null (org-linear--archive-buffer)))
+          (null (org-linear--archive-buffer marker)))
       (org-linear--remove-if-unchanged id marker "was deleted in Linear")
     (org-linear--log "Archived \"%s\": it was deleted in Linear, which cannot take its edits, notes or subheadings"
                      (org-with-point-at marker (org-get-heading t t t t)))
@@ -3485,7 +3541,7 @@ is removed, archived or kept."
       (when reason
         (org-linear--log "Kept \"%s\": it %s, but the heading holds edits, notes or subheadings not in Linear"
                          title reason)))
-     ((and foreign org-linear-archive-file (org-linear--archive-buffer))
+     ((and foreign org-linear-archive-file (org-linear--archive-buffer marker))
       (org-linear--log "Archived \"%s\": it %s, and the heading holds properties not in Linear (%s)"
                        title (or reason "leaves") (string-join foreign ", "))
       (org-linear--archive-heading id marker))
@@ -3516,9 +3572,14 @@ written by the user or by another package."
   "Move the heading at MARKER of issue ID to the archive.
 It goes under a heading named after its project.  A heading the archive
 cannot take in this sync stays for a later one."
-  (when-let* ((archive (org-linear--archive-buffer)))
+  (when-let* ((archive (org-linear--archive-buffer marker)))
     (org-with-point-at marker
-      (let ((org-archive-location
+      (let ((buffer-file-name (if (org-linear--composite-p)
+                                  ;; For Org's ARCHIVE_FILE: the file it is from.
+                                  (org-linear--split-file-of marker)
+                                buffer-file-name))
+            (create-lockfiles (and create-lockfiles (not (org-linear--composite-p))))
+            (org-archive-location
              (concat (org-linear--escape-percent (buffer-file-name archive))
                      "::* "
                      (org-linear--escape-percent
@@ -3530,18 +3591,30 @@ cannot take in this sync stays for a later one."
                  (cons id (plist-get org-linear--state :archived))))
     (org-linear--count :archived)))
 
-(defun org-linear--archive-buffer ()
-  "Return the archive's buffer for this sync, or nil if it cannot take issues."
-  (when (eq org-linear--archive 'unknown)
-    (setq org-linear--archive (org-linear--open-archive)))
-  org-linear--archive)
+(defun org-linear--archive-buffer (marker)
+  "Return the buffer of the archive of the heading at MARKER, or nil.
+Nil means no archive can take issues now: none is open for this sync or
+command, or this one cannot take them."
+  (when (consp org-linear--archive)
+    (let* ((file (org-linear--archive-file-name marker))
+           (entry (assoc file (cdr org-linear--archive))))
+      (unless entry
+        (setq entry (cons file (org-linear--open-archive file)))
+        (setcdr org-linear--archive (cons entry (cdr org-linear--archive))))
+      (cdr entry))))
 
-(defun org-linear--open-archive ()
-  "Return a buffer visiting the archive, creating the file if missing.
+(defun org-linear--save-archives ()
+  "Save the archives opened by the sync or command in progress."
+  (when (consp org-linear--archive)
+    (dolist (entry (cdr org-linear--archive))
+      (when (buffer-live-p (cdr entry))
+        (org-linear--save (cdr entry))))))
+
+(defun org-linear--open-archive (file)
+  "Return a buffer visiting FILE, an archive, creating the file if missing.
 Return nil, and log why, when the archive's buffer has unsaved edits or
 its file changed on disk, which the sync must not overwrite."
-  (let* ((file (org-linear--archive-file-name))
-         (buffer (find-buffer-visiting file)))
+  (let ((buffer (find-buffer-visiting file)))
     (cond
      ((and buffer (or (buffer-modified-p buffer)
                       (not (verify-visited-file-modtime buffer))))
@@ -3552,11 +3625,18 @@ its file changed on disk, which the sync must not overwrite."
      (t (org-linear--ensure-archive-file file)
         (find-file-noselect file)))))
 
-(defun org-linear--archive-file-name ()
-  "Return the absolute name of `org-linear-archive-file'."
-  (expand-file-name
-   (string-replace "%s" (file-name-base org-linear-file) org-linear-archive-file)
-   (file-name-directory (expand-file-name org-linear-file))))
+(defun org-linear--archive-file-name (&optional marker)
+  "Return the absolute name of the archive of the heading at MARKER.
+That is `org-linear-archive-file'; in a split mirror, the archive of the
+file the heading belongs to, which MARKER, or point if it is nil, says."
+  (if (org-linear--split-p)
+      (expand-file-name
+       (string-replace "%s" (file-name-base (org-linear--split-file-of marker))
+                       org-linear-archive-file)
+       (org-linear--split-directory))
+    (expand-file-name
+     (string-replace "%s" (file-name-base org-linear-file) org-linear-archive-file)
+     (file-name-directory (expand-file-name org-linear-file)))))
 
 (defun org-linear--ensure-archive-file (file)
   "Create FILE, the archive, with a header taken from the current buffer."
@@ -4312,18 +4392,414 @@ Open issues do, and closed ones for `org-linear-closed-retention-days'."
   org-linear-file)
 
 (defun org-linear--buffer ()
-  "Return a buffer visiting `org-linear-file', creating the file if needed."
-  (let ((file (org-linear--ensure-file)))
-    (or (find-buffer-visiting file)
-        (find-file-noselect file))))
+  "Return the buffer the mirror layout syncs.
+That is a buffer visiting `org-linear-file', which is created if needed,
+or for a split mirror the buffer built from its files."
+  (if (org-linear--split-p)
+      (org-linear--split-buffer)
+    (let ((file (org-linear--ensure-file)))
+      (or (find-buffer-visiting file)
+          (find-file-noselect file)))))
 
 (defun org-linear--save (buffer)
-  "Save BUFFER, if it changed, quietly and without triggering a sync."
+  "Save BUFFER, if it changed, quietly and without triggering a sync.
+The buffer built from a split mirror's files is written back to them."
   (with-current-buffer buffer
     (when (buffer-modified-p)
       (let ((org-linear--saving t)
             (inhibit-message t))
-        (save-buffer)))))
+        (if (org-linear--composite-p)
+            (org-linear--split-write)
+          (save-buffer))))))
+
+(defun org-linear--save-and-sync ()
+  "Save the current buffer, a mirror's, as the user would, and so sync it.
+The buffer built from a split mirror's files is written back to them,
+and a sync follows, as it follows a save of a mirrored file."
+  (if (org-linear--composite-p)
+      (progn (org-linear--save (current-buffer))
+             (run-with-idle-timer 0.5 nil (org-linear--bound #'org-linear-sync)))
+    (save-buffer)))
+
+(defun org-linear--mirror-files ()
+  "Return the files of the mirror layout: `org-linear-file' or the split files."
+  (if (org-linear--split-p)
+      (org-linear--split-files)
+    (list (org-linear--ensure-file))))
+
+(defun org-linear--mirror-buffers ()
+  "Return the live buffers that visit the files of the mirror layout."
+  (delq nil (mapcar #'find-buffer-visiting
+                    (if (org-linear--split-p)
+                        (org-linear--split-files)
+                      (list org-linear-file)))))
+
+;;;; Split mirror
+
+;; With `org-linear-project-files-directory' set, the mirror layout keeps
+;; each top-level heading in a file of its own.  A sync, and any command
+;; that works on the whole mirror, works on one buffer built from those
+;; files, which visits none of them, so that the rest of the mirror layout
+;; is the same either way.  Saving that buffer writes each top-level
+;; heading back to its file.  A file changed meanwhile, in its buffer or on
+;; disk, gets the changes merged in, three ways, with git merge-file.
+
+(defvar-local org-linear--split-sources nil
+  "In the buffer built from a split mirror, the files it was built from.
+A list of plists, one per file: :file, its name; :preamble, the text
+before its first heading; :text, its whole text when it was last read or
+written; :stamp, its modification time and size then, or nil to have the
+buffer built again; and :keys, the keys of its top-level headings (see
+`org-linear--split-key').")
+
+(defun org-linear--split-p ()
+  "Return non-nil if the profile in effect mirrors into a file per project."
+  (and (not (eq org-linear-layout 'in-place))
+       org-linear-project-files-directory
+       t))
+
+(defun org-linear--composite-p ()
+  "Return non-nil if the current buffer is one built from a split mirror."
+  (and (local-variable-p 'org-linear--split-sources) t))
+
+(defun org-linear--split-directory ()
+  "Return the directory of the split mirror, as a directory name."
+  (file-name-as-directory (expand-file-name org-linear-project-files-directory)))
+
+(defun org-linear--split-files ()
+  "Return the files of the split mirror, sorted.
+They are the Org files directly in its directory, except archives."
+  (let ((directory (org-linear--split-directory)))
+    (when (file-directory-p directory)
+      (seq-filter #'org-linear--split-file-p
+                  (directory-files directory t "\\`[^.#].*\\.org\\'")))))
+
+(defun org-linear--split-file-p (file)
+  "Return non-nil if FILE is one of the split mirror's files.
+That is an Org file directly in its directory that is not an archive."
+  (and file
+       (string-suffix-p ".org" file)
+       (not (string-prefix-p "." (file-name-nondirectory file)))
+       (equal (file-name-directory (expand-file-name file))
+              (org-linear--split-directory))
+       (not (file-directory-p file))
+       (not (org-linear--split-archive-p file))))
+
+(defun org-linear--split-archive-p (file)
+  "Return non-nil if FILE has the name of an archive of the split mirror."
+  (and org-linear-archive-file
+       (let ((pattern (expand-file-name org-linear-archive-file
+                                        (org-linear--split-directory))))
+         (string-match-p (concat "\\`"
+                                 (string-replace "%s" ".+" (regexp-quote pattern))
+                                 "\\'")
+                         (expand-file-name file)))))
+
+(defun org-linear--split-buffer (&optional refresh)
+  "Return the buffer built from the split mirror's files.
+It is built again if any of the files has changed since it was last
+built or written back, unless a sync is using it; with REFRESH, as when
+a sync starts, even then."
+  (let* ((name (format " *org-linear: %s*" (or org-linear--profile "default")))
+         (buffer (get-buffer name)))
+    (if (and buffer
+             (or (and org-linear--busy (not refresh))
+                 (not (org-linear--split-stale-p buffer))))
+        buffer
+      (when buffer
+        (kill-buffer buffer))
+      (org-linear--split-build (get-buffer-create name)))))
+
+(defun org-linear--split-stale-p (buffer)
+  "Return non-nil if BUFFER no longer matches the split mirror's files.
+That is when a file was added or removed, has unsaved edits, or changed
+on disk since BUFFER last read or wrote it."
+  (with-current-buffer buffer
+    (let ((sources org-linear--split-sources))
+      (or (not (equal (mapcar (lambda (source) (plist-get source :file)) sources)
+                      (org-linear--split-files)))
+          (seq-some (lambda (source)
+                      (let* ((file (plist-get source :file))
+                             (visiting (find-buffer-visiting file)))
+                        (or (null (plist-get source :stamp))
+                            (and visiting (buffer-modified-p visiting))
+                            (not (equal (plist-get source :stamp)
+                                        (org-linear--split-stamp file))))))
+                    sources)))))
+
+(defun org-linear--split-stamp (file)
+  "Return the modification time and size of FILE, or nil if it is missing."
+  (when-let* ((attributes (file-attributes file)))
+    (cons (file-attribute-modification-time attributes)
+          (file-attribute-size attributes))))
+
+(defun org-linear--split-build (buffer)
+  "Fill BUFFER with the split mirror's files and return it.
+The header is `org-linear-file-header'; then comes each file's text from
+its first heading on."
+  (let ((org-mode-hook nil)
+        sources starts)
+    (with-current-buffer buffer
+      (erase-buffer)
+      (insert org-linear-file-header)
+      (unless (bolp) (insert "\n"))
+      (dolist (file (org-linear--split-files))
+        (let* ((text (org-linear--split-read file))
+               (body (org-linear--split-body-start text)))
+          (push (cons (point) file) starts)
+          (insert (substring text body))
+          (unless (bolp) (insert "\n"))
+          (push (list :file file :preamble (substring text 0 body) :text text
+                      :stamp (org-linear--split-stamp file))
+                sources)))
+      (org-mode)
+      (setq org-linear--split-sources (nreverse sources))
+      (org-linear--split-record-keys starts)
+      (set-buffer-modified-p nil)
+      (setq buffer-undo-list t))
+    buffer))
+
+(defun org-linear--split-read (file)
+  "Return the text of FILE on disk."
+  (with-temp-buffer
+    (insert-file-contents file)
+    (buffer-string)))
+
+(defun org-linear--split-body-start (text)
+  "Return the position in TEXT, from 0, where its first heading starts."
+  (let ((case-fold-search nil))
+    (or (string-match "^\\*+ " text) (length text))))
+
+(defun org-linear--split-record-keys (starts)
+  "Record in the current buffer which file each top-level heading came from.
+STARTS is a list of (POSITION . FILE), the position where each file's
+text starts, latest first."
+  (org-with-wide-buffer
+   (goto-char (point-min))
+   (while (re-search-forward "^\\* " nil t)
+     (let* ((pos (match-beginning 0))
+            (file (cdr (seq-find (lambda (start) (<= (car start) pos)) starts)))
+            (source (seq-find (lambda (source) (equal (plist-get source :file) file))
+                              org-linear--split-sources)))
+       (when source
+         (plist-put source :keys (append (plist-get source :keys)
+                                         (list (save-excursion
+                                                 (goto-char pos)
+                                                 (org-linear--split-key))))))
+       (end-of-line)))))
+
+(defun org-linear--split-key ()
+  "Return the key of the top-level heading at point.
+It is the project ID for a project's heading, and the title otherwise."
+  (or (org-entry-get nil "LINEAR_PROJECT")
+      (concat "title:" (org-get-heading t t t t))))
+
+(defun org-linear--split-file-of (&optional marker)
+  "Return the file of the split mirror the heading at MARKER belongs to.
+MARKER nil means point.  In a buffer built from the files, that is the
+file of its top-level heading, or the file it will get."
+  (let ((buffer (if marker (marker-buffer marker) (current-buffer))))
+    (with-current-buffer buffer
+      (if (not (org-linear--composite-p))
+          (expand-file-name buffer-file-name)
+        (org-with-wide-buffer
+         (goto-char (or marker (point)))
+         (org-back-to-heading t)
+         (while (org-up-heading-safe))
+         (let ((key (org-linear--split-key)))
+           (or (org-linear--split-source-for key)
+               (org-linear--split-new-file (org-linear--split-reserved)))))))))
+
+(defun org-linear--split-source-for (key)
+  "Return the file that holds the top-level heading with KEY, or nil."
+  (plist-get (seq-find (lambda (source) (member key (plist-get source :keys)))
+                       org-linear--split-sources)
+             :file))
+
+(defun org-linear--split-reserved ()
+  "Return the names of the files the split mirror has now."
+  (mapcar (lambda (source) (plist-get source :file)) org-linear--split-sources))
+
+(defun org-linear--split-new-file (taken)
+  "Return a file name for the top-level heading at point, which has none yet.
+It is the name `org-linear-project-files-directory' describes, with a
+number added if needed to make it differ from the names in TAKEN and
+from the files that exist."
+  (let* ((directory (and org-linear-project-directory-property
+                         (org-entry-get nil org-linear-project-directory-property)))
+         (base (org-linear--project-file-name (org-get-heading t t t t) directory))
+         (n 1)
+         (file (expand-file-name (concat base ".org") (org-linear--split-directory))))
+    (while (or (member file taken) (file-exists-p file))
+      (setq n (1+ n)
+            file (expand-file-name (format "%s-%d.org" base n) (org-linear--split-directory))))
+    file))
+
+(defun org-linear--project-file-name (name directory)
+  "Return the name, without extension, of the file of its own of a project.
+NAME is the project's name and DIRECTORY its directory, or nil.  See
+`org-linear-project-files-directory'."
+  (let ((base (if directory
+                  (string-trim-left
+                   (file-name-nondirectory (directory-file-name directory)) "\\.+")
+                (string-trim (replace-regexp-in-string
+                              "[^[:alnum:]]+" "-" (downcase name))
+                             "-+" "-+"))))
+    (if (string-empty-p base) "project" base)))
+
+(defun org-linear--split-write ()
+  "Write the current buffer, built from the split mirror, back to its files.
+Each file gets its top-level headings.  A file that changed since it was
+read gets the buffer's changes merged into its changes; if they
+conflict, nothing is written and an error says which file.  The buffer
+is then unmodified."
+  (let* ((texts (org-linear--split-texts))
+         (plans (mapcar (lambda (entry) (org-linear--split-plan (car entry) (cdr entry)))
+                        texts)))
+    (dolist (plan plans)
+      (when plan
+        (org-linear--split-put plan)))
+    (set-buffer-modified-p nil)))
+
+(defun org-linear--split-texts ()
+  "Return an alist from each split file to the text it should now hold.
+Files that hold no top-level heading of the buffer any more keep their
+preamble alone; new top-level headings get new files."
+  (let ((chunks nil)
+        (taken (org-linear--split-reserved)))
+    (org-with-wide-buffer
+     (goto-char (point-min))
+     (let ((case-fold-search nil)
+           (starts nil))
+       (while (re-search-forward "^\\* " nil t)
+         (push (match-beginning 0) starts)
+         (end-of-line))
+       (setq starts (nreverse starts))
+       (while starts
+         (let* ((start (pop starts))
+                (end (or (car starts) (point-max)))
+                (file (save-excursion
+                        (goto-char start)
+                        (let ((key (org-linear--split-key)))
+                          (or (org-linear--split-source-for key)
+                              (let ((new (org-linear--split-new-file taken)))
+                                (push new taken)
+                                (org-linear--split-adopt new key)
+                                new))))))
+           (setf (alist-get file chunks nil nil #'equal)
+                 (concat (alist-get file chunks "" nil #'equal)
+                         (buffer-substring-no-properties start end)))))))
+    (mapcar (lambda (source)
+              (let ((file (plist-get source :file)))
+                (cons file (concat (plist-get source :preamble)
+                                   (alist-get file chunks "" nil #'equal)))))
+            org-linear--split-sources)))
+
+(defun org-linear--split-adopt (file key)
+  "Record FILE as a new file of the split mirror for the heading with KEY."
+  (setq org-linear--split-sources
+        (append org-linear--split-sources
+                (list (list :file file
+                            :preamble (org-linear--split-preamble)
+                            :text nil :stamp nil :keys (list key))))))
+
+(defun org-linear--split-preamble ()
+  "Return the preamble of a new file for the top-level heading at point.
+It is `org-linear-file-header' with the heading's title as its title."
+  (let ((header (if (string-suffix-p "\n" org-linear-file-header)
+                    org-linear-file-header
+                  (concat org-linear-file-header "\n")))
+        (title (concat "#+TITLE: " (org-get-heading t t t t))))
+    (if (string-match "^#\\+TITLE:.*$" header)
+        (replace-match title t t header)
+      (concat title "\n" header))))
+
+(defun org-linear--split-plan (file text)
+  "Return how to bring FILE to TEXT, the buffer's version of it, or nil.
+Nil means FILE needs no change.  Otherwise the plan is a plist: :file;
+:text, what the buffer wrote, for the next merge; :result, what FILE gets,
+TEXT merged into the file's own changes since it was last read; and
+:merged, non-nil when that differs from TEXT.  Signal an error if the
+changes conflict."
+  (let* ((source (seq-find (lambda (source) (equal (plist-get source :file) file))
+                           org-linear--split-sources))
+         (base (plist-get source :text)))
+    (unless (equal text base)
+      (let* ((theirs (org-linear--split-current file))
+             (result (if (or (null theirs) (equal theirs base))
+                         text
+                       (org-linear--split-merge file base text theirs))))
+        (list :file file :text text :result result
+              :merged (not (equal result text)))))))
+
+(defun org-linear--split-current (file)
+  "Return the text FILE has now: its buffer's, if that has unsaved edits.
+Return nil if FILE does not exist and no buffer visits it."
+  (let ((buffer (find-buffer-visiting file)))
+    (cond ((and buffer (buffer-modified-p buffer))
+           (with-current-buffer buffer
+             (org-with-wide-buffer (buffer-substring-no-properties (point-min) (point-max)))))
+          ((file-exists-p file) (org-linear--split-read file)))))
+
+(defun org-linear--split-merge (file base ours theirs)
+  "Return OURS and THEIRS, two changed versions of BASE, merged.
+FILE names the file they are versions of, for the error signalled if
+they conflict or cannot be merged."
+  (let ((dir (make-temp-file "org-linear-merge" t)))
+    (unwind-protect
+        (let ((names (mapcar (lambda (name) (expand-file-name name dir))
+                             '("theirs" "base" "ours"))))
+          (cl-mapc (lambda (name text)
+                     (let ((coding-system-for-write 'utf-8-unix))
+                       (write-region (or text "") nil name nil 'silent)))
+                   names (list theirs base ours))
+          (with-temp-buffer
+            (let* ((coding-system-for-read 'utf-8-unix)
+                   (status (apply #'call-process "git" nil t nil "merge-file" "-p" names)))
+              (unless (eql status 0)
+                (error "%s changed while the sync edited it, and the changes conflict; sync again"
+                       (abbreviate-file-name file)))
+              (buffer-string))))
+      (delete-directory dir t))))
+
+(defun org-linear--split-put (plan)
+  "Carry out PLAN, as `org-linear--split-plan' made it, and record it."
+  (let* ((file (plist-get plan :file))
+         (result (plist-get plan :result))
+         (buffer (find-buffer-visiting file))
+         (source (seq-find (lambda (source) (equal (plist-get source :file) file))
+                           org-linear--split-sources)))
+    (if buffer
+        (org-linear--split-put-in-buffer buffer result)
+      (make-directory (file-name-directory file) t)
+      (let ((coding-system-for-write 'utf-8-unix))
+        (write-region result nil file nil 'silent)))
+    (plist-put source :text (plist-get plan :text))
+    (plist-put source :stamp (unless (or (plist-get plan :merged)
+                                         (and buffer (buffer-modified-p buffer)))
+                               (org-linear--split-stamp file)))))
+
+(defun org-linear--split-put-in-buffer (buffer text)
+  "Give BUFFER, which visits a split file, the text TEXT.
+A buffer with unsaved edits keeps them unsaved, as TEXT includes them;
+any other is saved."
+  (with-current-buffer buffer
+    (let ((edited (buffer-modified-p)))
+      (unless (or edited (verify-visited-file-modtime buffer))
+        (revert-buffer t t t))
+      (let ((source (generate-new-buffer " *org-linear-text*")))
+        (unwind-protect
+            (progn
+              (with-current-buffer source (insert text))
+              (org-with-wide-buffer
+               (if (>= emacs-major-version 31)
+                   (replace-region-contents (point-min) (point-max) source 1)
+                 (with-no-warnings (replace-buffer-contents source 1)))))
+          (kill-buffer source)))
+      (unless edited
+        (let ((org-linear--saving t)
+              (inhibit-message t))
+          (save-buffer))))))
 
 (defun org-linear--state-tasks ()
   "Return the hash table of issue states."

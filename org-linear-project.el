@@ -91,7 +91,9 @@ milestones."
         (and (string-suffix-p ".org" file)
              (seq-some (lambda (dir) (file-in-directory-p file dir)) org-linear-directories)
              (not (org-linear-in-place--excluded-file-p file)))
-      (and org-linear-file (file-equal-p file org-linear-file)))))
+      (if (org-linear--split-p)
+          (org-linear--split-file-p file)
+        (and org-linear-file (file-equal-p file org-linear-file))))))
 
 (defun org-linear-project--files ()
   "Return the files of the profile in effect that may hold project headings.
@@ -101,7 +103,9 @@ Linear IDs or headings to create, the files of buffers in scope, and
 `org-linear-project-files-directory'; of them, those that hold a project
 heading."
   (if (not (eq org-linear-layout 'in-place))
-      (and org-linear-file (file-exists-p org-linear-file) (list org-linear-file))
+      (if (org-linear--split-p)
+          (org-linear--split-files)
+        (and org-linear-file (file-exists-p org-linear-file) (list org-linear-file)))
     (org-linear--load-state)
     (let ((files (org-linear-project--candidate-files))
           (regexp (org-linear-project--file-regexp)))
@@ -361,7 +365,9 @@ project has no parent and no directory."
 (defun org-linear-project--create-in-linear ()
   "Create a project in Linear for the mirror layout, asking for its fields.
 Its heading is added to `org-linear-file' once Linear confirms it."
-  (let ((buffer (find-file-noselect org-linear-file)))
+  (let ((buffer (if (org-linear--split-p)
+                    (org-linear--buffer)
+                  (find-file-noselect org-linear-file))))
     (when (buffer-modified-p buffer)
       (user-error "Save %s first" (buffer-name buffer)))
     (let* ((team (org-linear-project--read-team))
@@ -421,7 +427,7 @@ SPEC gives its :name, :outcome and :deadline.  BUFFER is saved."
      (insert "* " (plist-get spec :name) "\n:PROPERTIES:\n:LINEAR_PROJECT: " id "\n:END:\n")
      (org-back-to-heading t)
      (org-linear-project--fill-heading spec))
-    (save-buffer)))
+    (org-linear--save-and-sync)))
 
 (defun org-linear-project--read-outcome ()
   "Ask for the outcome of a new project and return it, or nil for none."
@@ -515,14 +521,7 @@ Signal an error unless the profile in effect syncs it."
 (defun org-linear-project--file-name (spec)
   "Return the name, without extension, of the file of its own for SPEC.
 See `org-linear-project-files-directory'."
-  (let* ((directory (plist-get spec :directory))
-         (name (if directory
-                   (string-trim-left
-                    (file-name-nondirectory (directory-file-name directory)) "\\.+")
-                 (string-trim (replace-regexp-in-string
-                               "[^[:alnum:]]+" "-" (downcase (plist-get spec :name)))
-                              "-+" "-+"))))
-    (if (string-empty-p name) "project" name)))
+  (org-linear--project-file-name (plist-get spec :name) (plist-get spec :directory)))
 
 (defun org-linear-project--fill-heading (spec)
   "Give the heading at point the deadline, outcome and directory of SPEC."

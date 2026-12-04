@@ -4947,5 +4947,238 @@ A top-level project serves none, and the echo area says so."
         (should (string-match-p "■ Garden" text))
         (should-not (string-match-p "Finished" text))))))
 
+;;;; Split mirror
+
+(defmacro org-linear-test--with-split-board (&rest body)
+  "Run BODY as `org-linear-test--with-board' does, with the mirror split.
+Each project gets a file of its own in the directory \"board\", and each
+file an archive in \"board/archive\"."
+  (declare (indent 0))
+  `(org-linear-test--with-board
+     (let ((org-linear-project-files-directory (expand-file-name "board" org-linear-test--dir))
+           (org-linear-archive-file "archive/%s.org")
+           (org-linear-project-directory-property "PROTEAN_DIRECTORY"))
+       (unwind-protect
+           (progn ,@body)
+         (dolist (buffer (buffer-list))
+           (when (or (string-prefix-p " *org-linear: " (buffer-name buffer))
+                     (and (buffer-file-name buffer)
+                          (file-in-directory-p (buffer-file-name buffer) org-linear-test--dir)))
+             (with-current-buffer buffer (set-buffer-modified-p nil))
+             (kill-buffer buffer)))))))
+
+(defun org-linear-test--split-file (name)
+  "Return the absolute name of the split file NAME.org."
+  (expand-file-name (concat name ".org") org-linear-project-files-directory))
+
+(defun org-linear-test--split-text (name)
+  "Return the text on disk of the split file NAME.org, or nil if missing."
+  (let ((file (org-linear-test--split-file name)))
+    (when (file-exists-p file)
+      (with-temp-buffer (insert-file-contents file) (buffer-string)))))
+
+(defun org-linear-test--split-goto (name identifier)
+  "Visit the split file NAME.org and move to the heading of IDENTIFIER."
+  (set-buffer (find-file-noselect (org-linear-test--split-file name)))
+  (goto-char (point-min))
+  (re-search-forward (format ":LINEAR_ID: +%s$" identifier))
+  (org-back-to-heading t))
+
+(ert-deftest org-linear-test-split-file-per-project ()
+  "A split mirror keeps each project in a file of its own, with a header."
+  (org-linear-test--with-split-board
+    (org-linear-test--sync)
+    (should-not (file-exists-p org-linear-file))
+    (let ((a (org-linear-test--split-text "project-a"))
+          (b (org-linear-test--split-text "project-b")))
+      (should (string-match-p "\\`#\\+TITLE: Project A\n#\\+PRIORITIES: A D D\n#\\+TODO: TRIAGE" a))
+      (should (string-match-p "^\\* Project A$" a))
+      (should-not (string-match-p "^\\* Project B$" a))
+      (should (string-match-p ":LINEAR_ID: +ENG-1$" a))
+      (should (string-match-p "^\\* Project B$" b))
+      (should (string-match-p ":LINEAR_ID: +ENG-3$" b))
+      (should-not (string-match-p "ENG-1$" b)))
+    (should (equal (org-linear--split-files)
+                   (list (org-linear-test--split-file "project-a")
+                         (org-linear-test--split-file "project-b"))))
+    (org-linear-test--sync)
+    (should-not (org-linear-test--writes))))
+
+(ert-deftest org-linear-test-split-local-edit-sent ()
+  "An edit saved in a project's file is sent, and its file stays as edited."
+  (org-linear-test--with-split-board
+    (org-linear-test--sync)
+    (org-linear-test--split-goto "project-a" "ENG-1")
+    (org-linear-test--editing
+      (org-edit-headline "Task one, edited here")
+      (save-buffer))
+    (org-linear-test--sync)
+    (should (equal (alist-get 'title (org-linear-test--input "i1")) "Task one, edited here"))
+    (should (string-match-p "Task one, edited here" (org-linear-test--split-text "project-a")))
+    (should-not (buffer-modified-p (find-buffer-visiting (org-linear-test--split-file "project-a"))))))
+
+(ert-deftest org-linear-test-split-remote-edit-reaches-visited-file ()
+  "A change made in Linear reaches the buffer that visits the project's file."
+  (org-linear-test--with-split-board
+    (org-linear-test--sync)
+    (let ((buffer (find-file-noselect (org-linear-test--split-file "project-a"))))
+      (org-linear-test--edit "i1" 'title "Task one, renamed")
+      (org-linear-test--sync)
+      (with-current-buffer buffer
+        (should-not (buffer-modified-p))
+        (should (string-match-p "Task one, renamed" (buffer-string)))))))
+
+(ert-deftest org-linear-test-split-remote-project-move ()
+  "An issue moved to another project in Linear moves to that project's file."
+  (org-linear-test--with-split-board
+    (org-linear-test--sync)
+    (org-linear-test--edit "i1" 'project '((id . "p-b")))
+    (org-linear-test--sync)
+    (should-not (string-match-p "ENG-1$" (org-linear-test--split-text "project-a")))
+    (should (string-match-p ":LINEAR_ID: +ENG-1$" (org-linear-test--split-text "project-b")))))
+
+(ert-deftest org-linear-test-split-new-heading-creates-issue ()
+  "A new heading in a project's file becomes an issue of that project."
+  (org-linear-test--with-split-board
+    (org-linear-test--sync)
+    (with-current-buffer (find-file-noselect (org-linear-test--split-file "project-b"))
+      (goto-char (point-max))
+      (org-linear-test--editing
+        (insert "** TODO Write the thing :pablo:\nWhy.\n")
+        (save-buffer)))
+    (org-linear-test--sync)
+    (let ((input (alist-get 'input (cdar (org-linear-test--calls "OrgLinearCreate")))))
+      (should (equal (alist-get 'projectId input) "p-b")))
+    (should (string-match-p "Write the thing\\(?:.\\|\n\\)*:LINEAR_ID: +ENG-"
+                            (org-linear-test--split-text "project-b")))
+    (org-linear-test--sync)
+    (should-not (org-linear-test--calls "OrgLinearCreate"))))
+
+(ert-deftest org-linear-test-split-archive-per-file ()
+  "An issue closed long ago moves to the archive of its project's file."
+  (org-linear-test--with-split-board
+    (org-linear-test--sync)
+    (org-linear-test--close-long-ago "i2")
+    (org-linear-test--sync)
+    (should-not (string-match-p "Joint task" (org-linear-test--split-text "project-a")))
+    (let ((archive (org-linear-test--split-text "archive/project-a")))
+      (should (string-match-p "^\\* Project A\n+\\*\\* DONE .*Joint task" archive)))
+    (should (equal (org-linear--split-files)
+                   (list (org-linear-test--split-file "project-a")
+                         (org-linear-test--split-file "project-b"))))))
+
+(ert-deftest org-linear-test-split-archive-command ()
+  "Archiving a closed issue in a project's file files it in that file's archive."
+  (org-linear-test--with-split-board
+    (org-linear-test--sync)
+    (org-linear-test--split-goto "project-b" "ENG-3")
+    (org-linear-archive)
+    (should-not (string-match-p "ENG-3$" (org-linear-test--split-text "project-b")))
+    (should (string-match-p ":LINEAR_ID: +ENG-3$" (org-linear-test--split-text "archive/project-b")))))
+
+(ert-deftest org-linear-test-split-preamble-kept ()
+  "What a file holds before its first heading stays when the sync rewrites it."
+  (org-linear-test--with-split-board
+    (org-linear-test--sync)
+    (with-current-buffer (find-file-noselect (org-linear-test--split-file "project-a"))
+      (goto-char (point-min))
+      (org-linear-test--editing
+        (insert "#+filetags: :project:\n")
+        (save-buffer)))
+    (org-linear-test--edit "i1" 'title "Task one, renamed")
+    (org-linear-test--sync)
+    (let ((text (org-linear-test--split-text "project-a")))
+      (should (string-prefix-p "#+filetags: :project:\n#+TITLE: Project A" text))
+      (should (string-match-p "Task one, renamed" text)))))
+
+(ert-deftest org-linear-test-split-directory-names-file ()
+  "A project's directory, when its heading names one, names its file."
+  (org-linear-test--with-split-board
+    (org-linear-test--sync)
+    (with-current-buffer (org-linear--buffer)
+      (goto-char (point-max))
+      (insert "* Project C\n:PROPERTIES:\n:LINEAR_PROJECT: p-c\n:PROTEAN_DIRECTORY: ~/work/.cee\n:END:\n")
+      (org-linear--save (current-buffer)))
+    (should (string-match-p "^\\* Project C$" (org-linear-test--split-text "cee")))
+    (should (string-prefix-p "#+TITLE: Project C\n" (org-linear-test--split-text "cee")))))
+
+(ert-deftest org-linear-test-split-same-name-numbered ()
+  "Two new top-level headings with the same name get files of their own."
+  (org-linear-test--with-split-board
+    (org-linear-test--sync)
+    (with-current-buffer (org-linear--buffer)
+      (goto-char (point-max))
+      (insert "* Twin\n:PROPERTIES:\n:LINEAR_PROJECT: p-x\n:END:\n* Twin\n:PROPERTIES:\n:LINEAR_PROJECT: p-y\n:END:\n")
+      (org-linear--save (current-buffer)))
+    (should (string-match-p "p-x" (org-linear-test--split-text "twin")))
+    (should (string-match-p "p-y" (org-linear-test--split-text "twin-2")))))
+
+(ert-deftest org-linear-test-split-write-merges-unsaved-edits ()
+  "A file edited, unsaved, while the sync writes it keeps both edits, unsaved."
+  (org-linear-test--with-split-board
+    (org-linear-test--sync)
+    (let ((composite (org-linear--buffer))
+          (visited (find-file-noselect (org-linear-test--split-file "project-a"))))
+      (with-current-buffer visited
+        (goto-char (point-max))
+        (insert "** TODO My draft\n"))
+      (with-current-buffer composite
+        (goto-char (point-min))
+        (re-search-forward "Joint task")
+        (replace-match "Joint task, from the sync")
+        (org-linear--save composite))
+      (with-current-buffer visited
+        (should (buffer-modified-p))
+        (should (string-match-p "Joint task, from the sync" (buffer-string)))
+        (should (string-match-p "My draft" (buffer-string))))
+      (should (org-linear--split-stale-p composite)))))
+
+(ert-deftest org-linear-test-split-write-conflict-refused ()
+  "When the sync and the user changed the same line, nothing is written."
+  (org-linear-test--with-split-board
+    (org-linear-test--sync)
+    (let ((composite (org-linear--buffer))
+          (before (org-linear-test--split-text "project-a")))
+      (with-temp-file (org-linear-test--split-file "project-a")
+        (insert (replace-regexp-in-string "Joint task" "Joint task, by hand" before)))
+      (with-current-buffer composite
+        (goto-char (point-min))
+        (re-search-forward "Joint task")
+        (replace-match "Joint task, from the sync")
+        (should-error (org-linear--save composite)))
+      (should (string-match-p "Joint task, by hand" (org-linear-test--split-text "project-a")))
+      (should-not (string-match-p "from the sync" (org-linear-test--split-text "project-a"))))))
+
+(ert-deftest org-linear-test-split-unsaved-file-skips-timer-sync ()
+  "A background sync waits while a project's file has unsaved edits."
+  (org-linear-test--with-split-board
+    (org-linear-test--sync)
+    (with-current-buffer (find-file-noselect (org-linear-test--split-file "project-a"))
+      (goto-char (point-max))
+      (insert "** TODO Unsaved\n"))
+    (setq org-linear-test--calls nil)
+    (org-linear--timer-sync)
+    (should-not org-linear--busy)
+    (should-not org-linear-test--calls)))
+
+(ert-deftest org-linear-test-split-set-project-moves-across-files ()
+  "Moving an issue to another project from its file moves it to that file."
+  (org-linear-test--with-split-board
+    (org-linear-test--sync)
+    (org-linear-test--split-goto "project-a" "ENG-1")
+    (cl-letf (((symbol-function 'completing-read) (lambda (&rest _) "Project B")))
+      (org-linear-set-project))
+    (should-not (string-match-p "ENG-1$" (org-linear-test--split-text "project-a")))
+    (should (string-match-p ":LINEAR_ID: +ENG-1$" (org-linear-test--split-text "project-b")))))
+
+(ert-deftest org-linear-test-split-file-p ()
+  "The mirror's files are the Org files in its directory, archives aside."
+  (org-linear-test--with-split-board
+    (should (org-linear--split-file-p (org-linear-test--split-file "x")))
+    (should-not (org-linear--split-file-p (org-linear-test--split-file "archive/x")))
+    (should-not (org-linear--split-file-p (expand-file-name "x.org" org-linear-test--dir)))
+    (let ((org-linear-archive-file "%s-archive.org"))
+      (should-not (org-linear--split-file-p (org-linear-test--split-file "x-archive"))))))
+
 (provide 'org-linear-test)
 ;;; org-linear-test.el ends here

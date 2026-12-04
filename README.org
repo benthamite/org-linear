@@ -89,6 +89,22 @@ DEADLINE: <2026-11-12 Thu>
 The form rejects valid email addresses with a plus sign.
 #+end_src
 
+** A file per project
+:PROPERTIES:
+:CUSTOM_ID: h:file-per-project
+:END:
+
+#+vindex: org-linear-project-files-directory
+A large board makes a large file, which Org is slow to edit. Set ~org-linear-project-files-directory~ to a directory and the mirror is split: each level-1 heading, a project or "No project", is kept in a file of its own in that directory, and ~org-linear-file~ is not used. Linear is still the primary copy, and everything else in this manual holds as for one file: the "file" is the set of these files.
+
+- A new project gets a file named as ~org-linear-project-files-directory~ says: after its directory when its heading names one in the property ~org-linear-project-directory-property~, else after its name, with =-2=, =-3= and so on added when that name is taken. A file keeps its name when its project is renamed. A new file starts with ~org-linear-file-header~, with the project's name as its title.
+- Every =.org= file directly in the directory belongs to the mirror, except the archives. What a file holds before its first heading is its own, and the sync keeps it.
+- An issue moved to another project, in Linear or with ~org-linear-set-project~, moves to that project's file.
+- Each file has an archive of its own: in ~org-linear-archive-file~, =%s= stands for the file's name without its extension, and a relative name is relative to the directory. Set it to ="archive/%s_archive.org"=, say, to keep the archives in a subdirectory, with names that Org and agenda tools recognise as archives.
+- A sync, and a command that works on the whole mirror, works on one buffer built from the files, which visits none of them. When it saves, each top-level heading goes back to its file; a buffer that visits the file gets the change and is saved, unless it has unsaved edits of yours, which it keeps unsaved, with the sync's change merged in. A file that changed meanwhile, in its buffer or on disk, gets the sync's changes merged into yours, three ways, with =git merge-file=; if the two change the same lines, nothing is written, the sync fails and the log names the file, and the next sync starts afresh.
+- Saving any of the files starts a sync, and the files with unsaved edits are saved when a sync starts, as the one file is. A background sync waits while any of them has unsaved edits.
+- =M-x org-linear-visit= asks which file to visit, and ~org-linear-my-issues~ lists the issues of every file.
+
 ** How fields map
 :PROPERTIES:
 :CUSTOM_ID: h:field-mapping
@@ -194,7 +210,7 @@ A milestone deleted in Linear leaves the file, and its issues move to the projec
 The file holds every open issue of the teams and the issues closed in the last ~org-linear-closed-retention-days~ days. Older closed issues leave the file at the next sync, unless their heading holds unsent edits or notes; such a heading stays, keeps syncing its edits, and leaves once it has nothing unsent.
 
 #+vindex: org-linear-archive-file
-An issue that leaves moves to the archive file named by ~org-linear-archive-file~, under a heading named after its project, with the properties Org's archiving adds (=ARCHIVE_TIME=, =ARCHIVE_OLPATH= and the like). Your subheadings and notes go with it. By default the archive is =linear-archive.org= next to =linear.org=: a =%s= in the option stands for the name of ~org-linear-file~ without its directory and extension, and a relative name is relative to that file's directory. The sync creates the archive with the file's =#+TODO= and =#+PRIORITIES= lines and saves it before the file. While the archive's buffer has unsaved edits, or the archive changed on disk, closed issues stay in the file and the sync log says why; they move at the first sync after you save or revert it. Neither the kill ring nor the clipboard is touched.
+An issue that leaves moves to the archive file named by ~org-linear-archive-file~, under a heading named after its project, with the properties Org's archiving adds (=ARCHIVE_TIME=, =ARCHIVE_OLPATH= and the like). Your subheadings and notes go with it. By default the archive is =linear-archive.org= next to =linear.org=: a =%s= in the option stands for the name of ~org-linear-file~ without its directory and extension, and a relative name is relative to that file's directory. A mirror split into a file per project has an archive per file ([[#h:file-per-project][A file per project]]). The sync creates the archive with the file's =#+TODO= and =#+PRIORITIES= lines and saves it before the file. While the archive's buffer has unsaved edits, or the archive changed on disk, closed issues stay in the file and the sync log says why; they move at the first sync after you save or revert it. Neither the kill ring nor the clipboard is touched.
 
 #+findex: org-linear-archive-closed
 #+findex: org-linear-archive

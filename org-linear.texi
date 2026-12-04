@@ -45,6 +45,7 @@ This manual describes the features and customization options for the Emacs Lisp 
 
 The file
 
+* A file per project::
 * How fields map::
 * Workflow states and keywords::
 * Working with issues::
@@ -149,12 +150,36 @@ The form rejects valid email addresses with a plus sign.
 @end example
 
 @menu
+* A file per project::
 * How fields map::
 * Workflow states and keywords::
 * Working with issues::
 * Milestones and sub-issues::
 * Closed issues::
 @end menu
+
+@node A file per project
+@section A file per project
+
+@vindex org-linear-project-files-directory
+A large board makes a large file@comma{} which Org is slow to edit. Set @code{org-linear-project-files-directory} to a directory and the mirror is split: each level-1 heading@comma{} a project or ``No project''@comma{} is kept in a file of its own in that directory@comma{} and @code{org-linear-file} is not used. Linear is still the primary copy@comma{} and everything else in this manual holds as for one file: the ``file'' is the set of these files.
+
+@itemize
+@item
+A new project gets a file named as @code{org-linear-project-files-directory} says: after its directory when its heading names one in the property @code{org-linear-project-directory-property}@comma{} else after its name@comma{} with @samp{-2}@comma{} @samp{-3} and so on added when that name is taken. A file keeps its name when its project is renamed. A new file starts with @code{org-linear-file-header}@comma{} with the project's name as its title.
+@item
+Every @samp{.org} file directly in the directory belongs to the mirror@comma{} except the archives. What a file holds before its first heading is its own@comma{} and the sync keeps it.
+@item
+An issue moved to another project@comma{} in Linear or with @code{org-linear-set-project}@comma{} moves to that project's file.
+@item
+Each file has an archive of its own: in @code{org-linear-archive-file}@comma{} @samp{%s} stands for the file's name without its extension@comma{} and a relative name is relative to the directory. Set it to @samp{"archive/%s_archive.org"}@comma{} say@comma{} to keep the archives in a subdirectory@comma{} with names that Org and agenda tools recognise as archives.
+@item
+A sync@comma{} and a command that works on the whole mirror@comma{} works on one buffer built from the files@comma{} which visits none of them. When it saves@comma{} each top-level heading goes back to its file; a buffer that visits the file gets the change and is saved@comma{} unless it has unsaved edits of yours@comma{} which it keeps unsaved@comma{} with the sync's change merged in. A file that changed meanwhile@comma{} in its buffer or on disk@comma{} gets the sync's changes merged into yours@comma{} three ways@comma{} with @samp{git merge-file}; if the two change the same lines@comma{} nothing is written@comma{} the sync fails and the log names the file@comma{} and the next sync starts afresh.
+@item
+Saving any of the files starts a sync@comma{} and the files with unsaved edits are saved when a sync starts@comma{} as the one file is. A background sync waits while any of them has unsaved edits.
+@item
+@samp{M-x org-linear-visit} asks which file to visit@comma{} and @code{org-linear-my-issues} lists the issues of every file.
+@end itemize
 
 @node How fields map
 @section How fields map
@@ -273,7 +298,7 @@ A milestone deleted in Linear leaves the file@comma{} and its issues move to the
 The file holds every open issue of the teams and the issues closed in the last @code{org-linear-closed-retention-days} days. Older closed issues leave the file at the next sync@comma{} unless their heading holds unsent edits or notes; such a heading stays@comma{} keeps syncing its edits@comma{} and leaves once it has nothing unsent.
 
 @vindex org-linear-archive-file
-An issue that leaves moves to the archive file named by @code{org-linear-archive-file}@comma{} under a heading named after its project@comma{} with the properties Org's archiving adds (@samp{ARCHIVE_TIME}@comma{} @samp{ARCHIVE_OLPATH} and the like). Your subheadings and notes go with it. By default the archive is @samp{linear-archive.org} next to @samp{linear.org}: a @samp{%s} in the option stands for the name of @code{org-linear-file} without its directory and extension@comma{} and a relative name is relative to that file's directory. The sync creates the archive with the file's @samp{#+TODO} and @samp{#+PRIORITIES} lines and saves it before the file. While the archive's buffer has unsaved edits@comma{} or the archive changed on disk@comma{} closed issues stay in the file and the sync log says why; they move at the first sync after you save or revert it. Neither the kill ring nor the clipboard is touched.
+An issue that leaves moves to the archive file named by @code{org-linear-archive-file}@comma{} under a heading named after its project@comma{} with the properties Org's archiving adds (@samp{ARCHIVE_TIME}@comma{} @samp{ARCHIVE_OLPATH} and the like). Your subheadings and notes go with it. By default the archive is @samp{linear-archive.org} next to @samp{linear.org}: a @samp{%s} in the option stands for the name of @code{org-linear-file} without its directory and extension@comma{} and a relative name is relative to that file's directory. A mirror split into a file per project has an archive per file (@ref{A file per project, , A file per project}). The sync creates the archive with the file's @samp{#+TODO} and @samp{#+PRIORITIES} lines and saves it before the file. While the archive's buffer has unsaved edits@comma{} or the archive changed on disk@comma{} closed issues stay in the file and the sync log says why; they move at the first sync after you save or revert it. Neither the kill ring nor the clipboard is touched.
 
 @findex org-linear-archive-closed
 @findex org-linear-archive
