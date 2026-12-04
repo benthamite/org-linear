@@ -4624,8 +4624,11 @@ file of its top-level heading, or the file it will get."
   "Return a file name for the top-level heading at point, which has none yet.
 It is the name `org-linear-project-files-directory' describes, with a
 number added if needed to make it differ from the names in TAKEN and
-from the files that exist."
+from the files that exist.  Only a project's heading is named after its
+directory: \"No project\" is named after its title, whatever directory
+it names."
   (let* ((directory (and org-linear-project-directory-property
+                         (org-entry-get nil "LINEAR_PROJECT")
                          (org-entry-get nil org-linear-project-directory-property)))
          (base (org-linear--project-file-name (org-get-heading t t t t) directory))
          (n 1)

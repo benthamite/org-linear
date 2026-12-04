@@ -5102,6 +5102,17 @@ file an archive in \"board/archive\"."
     (should (string-match-p "^\\* Project C$" (org-linear-test--split-text "cee")))
     (should (string-prefix-p "#+TITLE: Project C\n" (org-linear-test--split-text "cee")))))
 
+(ert-deftest org-linear-test-split-no-project-named-by-title ()
+  "The heading of issues with no project is named after its title, not a directory."
+  (org-linear-test--with-split-board
+    (org-linear-test--sync)
+    (with-current-buffer (org-linear--buffer)
+      (goto-char (point-max))
+      (insert "* No project\n:PROPERTIES:\n:PROTEAN_DIRECTORY: ~/work\n:END:\n")
+      (org-linear--save (current-buffer)))
+    (should (string-match-p "^\\* No project$" (org-linear-test--split-text "no-project")))
+    (should-not (org-linear-test--split-text "work"))))
+
 (ert-deftest org-linear-test-split-same-name-numbered ()
   "Two new top-level headings with the same name get files of their own."
   (org-linear-test--with-split-board
