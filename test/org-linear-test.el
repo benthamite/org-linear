@@ -5108,7 +5108,7 @@ file an archive in \"board/archive\"."
     (org-linear-test--sync)
     (with-current-buffer (org-linear--buffer)
       (goto-char (point-max))
-      (insert "* No project\n:PROPERTIES:\n:PROTEAN_DIRECTORY: ~/work\n:END:\n")
+      (insert "* No project\n:PROPERTIES:\n:LINEAR_PROJECT: none\n:PROTEAN_DIRECTORY: ~/work\n:END:\n")
       (org-linear--save (current-buffer)))
     (should (string-match-p "^\\* No project$" (org-linear-test--split-text "no-project")))
     (should-not (org-linear-test--split-text "work"))))

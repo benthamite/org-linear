@@ -4628,7 +4628,7 @@ from the files that exist.  Only a project's heading is named after its
 directory: \"No project\" is named after its title, whatever directory
 it names."
   (let* ((directory (and org-linear-project-directory-property
-                         (org-entry-get nil "LINEAR_PROJECT")
+                         (not (member (org-entry-get nil "LINEAR_PROJECT") '(nil "" "none")))
                          (org-entry-get nil org-linear-project-directory-property)))
          (base (org-linear--project-file-name (org-get-heading t t t t) directory))
          (n 1)
