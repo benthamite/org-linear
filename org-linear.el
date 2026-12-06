@@ -4889,7 +4889,8 @@ When Linear rejects the key and RETRIED is nil, drop the cached key with
    (lambda (key)
      (org-linear--note-progress (format "asked Linear: %s" (org-linear--operation-name query)))
      (let ((body (let ((inhibit-message t)
-                       (message-log-max nil))
+                       (message-log-max nil)
+                       (coding-system-for-write 'binary))
                    (make-temp-file "org-linear" nil ".json"
                                    (json-serialize `((query . ,query) (variables . ,variables))
                                                    :null-object :null :false-object :false)))))

@@ -1470,6 +1470,26 @@ and the sync stalled until ended by hand."
 
 ;;;; Talking to Linear
 
+;; `json-serialize' returns UTF-8 bytes, and `make-temp-file' writes its text
+;; with the current buffer's coding system.
+(ert-deftest org-linear-test-graphql-body-is-utf-8-bytes ()
+  "The request body is UTF-8 whatever the current buffer's coding system."
+  (let ((org-linear--api-key-cache "key")
+        (inhibit-message t)
+        body)
+    (cl-letf (((symbol-function 'org-linear--run-process)
+               (lambda (command _input _callback)
+                 (let ((file (substring (cadr (member "--data-binary" command)) 1)))
+                   (setq body (with-temp-buffer
+                                (let ((coding-system-for-read 'utf-8))
+                                  (insert-file-contents file))
+                                (json-parse-buffer)))
+                   (delete-file file)))))
+      (with-temp-buffer
+        (setq buffer-file-coding-system 'iso-latin-1)
+        (org-linear--graphql "query Q { x }" '((title . "‘x’ café")) #'ignore)))
+    (should (equal (gethash "title" (gethash "variables" body)) "‘x’ café"))))
+
 (ert-deftest org-linear-test-key-stays-off-the-command-line ()
   "The API key reaches curl on its standard input, never as an argument."
   (let ((org-linear-api-key "lin_api_SECRET")
