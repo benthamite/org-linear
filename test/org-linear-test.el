@@ -5295,7 +5295,7 @@ file an archive in \"board/archive\"."
       (org-linear-test--stall 20)
       (org-linear--scheduled-sync)
       (org-linear--scheduled-sync)
-      (should (equal (mapcar #'car reported) '(org-linear-sync)))
+      (should (equal (mapcar #'car reported) '(org-linear-stall)))
       (should (string-match-p "no progress" (cadr (car reported))))
       (setq org-linear--busy nil org-linear--progress nil org-linear--pending nil))))
 
@@ -5339,7 +5339,7 @@ written successfully; a sync started by a command reports none."
         (funcall (org-linear--rejected-handler write #'ignore) "Invalid title")
         (funcall (org-linear--rejected-handler write #'ignore) "Invalid title")
         (should (= 1 (length reported)))
-        (should (eq (car (car reported)) 'org-linear-sync))
+        (should (eq (car (car reported)) 'org-linear-rejection))
         (should (string-match-p "personal.*LIN-1.*Invalid title" (cadr (car reported))))
         (funcall (org-linear--rejected-handler write #'ignore) "Another reason")
         (should (= 2 (length reported)))

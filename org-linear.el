@@ -322,14 +322,16 @@ once its stall has been reported.")
 (defvar org-linear-failure-functions nil
   "Abnormal hook run when a sync that no command started fails.
 That is a sync started by the timer of `org-linear-auto-sync-mode'.  Each
-function is called with two arguments: the symbol `org-linear-sync', and
+function is called with two arguments: a symbol naming the failure, and
 the error, as `condition-case' binds it, whose message names the profile.
-It runs once per failed sync, whether the sync failed at once or later,
-in Linear's answer, and once when such a sync finds the running one
-stalled.  It also runs when Linear rejects a write inside such a sync,
-once per issue and reason: a rejection that stands is not reported again
-until its reason changes or the issue has been written.  An error in a
-function is shown and does not stop the sync.")
+The symbol is `org-linear-sync' for a failed sync, once per failed sync,
+whether the sync failed at once or later, in Linear's answer.  It is
+`org-linear-stall' when such a sync finds the running one stalled, once
+per stalled sync.  It is `org-linear-rejection' when Linear rejects a
+write inside such a sync, once per issue and reason: a rejection that
+stands is not reported again until its reason changes or the issue has
+been written.  So only `org-linear-sync' recurs while its cause lasts.
+An error in a function is shown and does not stop the sync.")
 
 (defvar org-linear--reported-rejections (make-hash-table :test #'equal)
   "Rejections already passed to `org-linear-failure-functions'.
@@ -790,7 +792,8 @@ stops every later one until `org-linear-end-stalled-sync' ends it."
       (org-linear--log "Stalled: %s" text)
       (message "Linear sync stalled: %s" text)
       (when org-linear--scheduled
-        (org-linear--run-failure-functions (concat "stalled: " text))))))
+        (org-linear--run-failure-functions (concat "stalled: " text)
+                                           'org-linear-stall)))))
 
 (defun org-linear--stalled-p ()
   "Return non-nil if the running sync has made no progress for too long.
@@ -2927,7 +2930,8 @@ Run `org-linear-failure-functions' once per issue and MESSAGE, as
       (unless (equal (gethash key org-linear--reported-rejections) message)
         (puthash key message org-linear--reported-rejections)
         (org-linear--run-failure-functions
-         (format "Linear rejected the %s of %s: %s" (plist-get op :type) issue message))))))
+         (format "Linear rejected the %s of %s: %s" (plist-get op :type) issue message)
+         'org-linear-rejection)))))
 
 (defun org-linear--forget-rejection (id)
   "Forget the reported rejection of issue or object ID, which was written."
@@ -3003,11 +3007,13 @@ files in."
       (when org-linear--pending
         (run-with-timer 5 nil (org-linear--bound #'org-linear-sync))))))
 
-(defun org-linear--run-failure-functions (text)
+(defun org-linear--run-failure-functions (text &optional failure)
   "Run `org-linear-failure-functions' for a failure described by TEXT.
-The error passed on names the profile in effect."
+FAILURE is the symbol passed to the hook's functions, `org-linear-sync'
+when nil.  The error passed on names the profile in effect."
   (with-demoted-errors "org-linear-failure-functions: %S"
-    (run-hook-with-args 'org-linear-failure-functions 'org-linear-sync
+    (run-hook-with-args 'org-linear-failure-functions
+                        (or failure 'org-linear-sync)
                         (list 'error (format "Linear sync (%s profile) failed: %s"
                                              (or org-linear--profile "default")
                                              text)))))
