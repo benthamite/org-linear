@@ -338,6 +338,9 @@ A sync never changes the file while it has unsaved edits@comma{} and never appli
 @vindex org-linear-stall-minutes
 Only one sync of a profile runs at a time; one requested meanwhile waits for it. A sync records each step it reaches: a request sent and its answer@comma{} a slice of reading or applying. When it has reached none for @code{org-linear-stall-minutes}@comma{} 15 by default@comma{} it has stalled@comma{} and since it still counts as running@comma{} no later sync starts. The next sync requested then reports the stall@comma{} once@comma{} in the echo area and the sync log@comma{} with when the sync started@comma{} when it last made progress and its last step. @samp{M-x org-linear-end-stalled-sync} ends it as failed@comma{} which logs that step and starts the waiting sync; for a sync that is still making progress it asks first.
 
+@vindex org-linear-failure-functions
+A sync that the timer of @code{org-linear-auto-sync-mode} started has nobody watching it@comma{} so its failure also runs the abnormal hook @code{org-linear-failure-functions}@comma{} for instance to send it to an alert service. Each function receives the symbol @code{org-linear-sync} and the error@comma{} whose message names the profile. The hook runs once per failed sync@comma{} whether it failed at once or in Linear's answer later@comma{} and once when such a sync finds the running one stalled. A sync started by a command@comma{} a save or a visit does not run it. An error in a hook function is shown and does not affect the sync.
+
 @node The agenda
 @chapter The agenda
 

@@ -5231,5 +5231,93 @@ file an archive in \"board/archive\"."
     (let ((org-linear-archive-file "%s-archive.org"))
       (should-not (org-linear--split-file-p (org-linear-test--split-file "x-archive"))))))
 
+;;;; Failures of scheduled syncs
+
+(defun org-linear-test--wait-idle ()
+  "Wait until the running sync ends."
+  (let ((deadline (+ (float-time) 30)))
+    (while (and org-linear--busy (< (float-time) deadline))
+      (accept-process-output nil 0.05))))
+
+(ert-deftest org-linear-test-scheduled-sync-failure-runs-hook ()
+  "A scheduled sync that fails in Linear's answer runs the failure hook once."
+  (org-linear-test--with-board
+    (let* ((reported nil)
+           (org-linear-failure-functions
+            (list (lambda (job err) (push (list job (error-message-string err)) reported)))))
+      (setq org-linear-test--fail-next "OrgLinearIssues")
+      (org-linear--scheduled-sync)
+      (org-linear-test--wait-idle)
+      (should-not org-linear--busy)
+      (should (= 1 (length reported)))
+      (should (eq (car (car reported)) 'org-linear-sync))
+      (should (string-match-p "curl failed" (cadr (car reported))))
+      (setq reported nil)
+      (org-linear--scheduled-sync)
+      (org-linear-test--wait-idle)
+      (should-not reported))))
+
+(ert-deftest org-linear-test-manual-sync-failure-skips-hook ()
+  "A sync started by a command does not run the failure hook."
+  (org-linear-test--with-board
+    (let* ((reported nil)
+           (org-linear-failure-functions (list (lambda (&rest args) (push args reported)))))
+      (setq org-linear-test--fail-next "OrgLinearIssues")
+      (org-linear-sync)
+      (org-linear-test--wait-idle)
+      (should-not reported)
+      (setq org-linear-test--fail-next "OrgLinearIssues")
+      (org-linear--scheduled-sync)
+      (org-linear-test--wait-idle)
+      (setq org-linear-test--fail-next "OrgLinearIssues")
+      (org-linear-sync)
+      (org-linear-test--wait-idle)
+      (should (= 1 (length reported))))))
+
+(ert-deftest org-linear-test-broken-failure-hook-does-not-break-sync ()
+  "A failure hook that signals an error does not keep the sync from ending."
+  (org-linear-test--with-board
+    (let ((org-linear-failure-functions (list (lambda (&rest _) (error "Hook boom"))))
+          (inhibit-message t))
+      (setq org-linear-test--fail-next "OrgLinearIssues")
+      (org-linear--scheduled-sync)
+      (org-linear-test--wait-idle)
+      (should-not org-linear--busy)
+      (org-linear-test--sync))))
+
+(ert-deftest org-linear-test-scheduled-sync-stall-runs-hook ()
+  "A scheduled sync that finds a stalled one runs the failure hook, once."
+  (org-linear-test--with-board
+    (let* ((reported nil)
+           (org-linear-failure-functions
+            (list (lambda (job err) (push (list job (error-message-string err)) reported))))
+           (inhibit-message t))
+      (org-linear-test--stall 20)
+      (org-linear--scheduled-sync)
+      (org-linear--scheduled-sync)
+      (should (equal (mapcar #'car reported) '(org-linear-sync)))
+      (should (string-match-p "no progress" (cadr (car reported))))
+      (setq org-linear--busy nil org-linear--progress nil org-linear--pending nil))))
+
+(ert-deftest org-linear-test-auto-sync-timer-runs-scheduled-sync ()
+  "The timers of `org-linear-auto-sync-mode' run `org-linear--scheduled-sync'."
+  (let ((org-linear-teams '("ENG"))
+        (org-linear-profiles nil)
+        (org-linear--timers nil)
+        functions called)
+    (cl-letf (((symbol-function 'run-with-timer)
+               (lambda (_secs _repeat function &rest _) (push function functions) 'timer))
+              ((symbol-function 'cancel-timer) #'ignore)
+              ((symbol-function 'org-linear--mirror-buffers) (lambda () nil))
+              ((symbol-function 'org-linear--scheduled-sync) (lambda () (setq called t))))
+      (unwind-protect
+          (progn
+            (org-linear-auto-sync-mode 1)
+            (should (= 1 (length functions)))
+            (funcall (car functions))
+            (should called))
+        (org-linear-auto-sync-mode -1)
+        (remove-hook 'find-file-hook #'org-linear--maybe-enable-file-mode)))))
+
 (provide 'org-linear-test)
 ;;; org-linear-test.el ends here

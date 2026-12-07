@@ -319,6 +319,21 @@ once its stall has been reported.")
 (defvar org-linear--pending nil
   "Non-nil when a sync was requested while another one ran.")
 
+(defvar org-linear-failure-functions nil
+  "Abnormal hook run when a sync that no command started fails.
+That is a sync started by the timer of `org-linear-auto-sync-mode'.  Each
+function is called with two arguments: the symbol `org-linear-sync', and
+the error, as `condition-case' binds it, whose message names the profile.
+It runs once per failed sync, whether the sync failed at once or later,
+in Linear's answer, and once when such a sync finds the running one
+stalled.  An error in a function is shown and does not stop the sync.")
+
+(defvar org-linear--scheduled nil
+  "Non-nil while the timer of `org-linear-auto-sync-mode' starts a sync.")
+
+(defvar org-linear--unattended nil
+  "Non-nil when the sync in progress was started by the timer, not a command.")
+
 (defvar org-linear--saving nil
   "Non-nil while the sync itself saves the file.")
 
@@ -564,7 +579,7 @@ so that a profile entered again inside another one sees its live state.")
     org-linear--progress org-linear--pending org-linear--saving org-linear--archive org-linear--stats
     org-linear--rerun org-linear--reruns org-linear--announce org-linear--refresh-list
     org-linear--list-buffer org-linear--agenda-project-width org-linear--scan
-    org-linear--body-overrides)
+    org-linear--body-overrides org-linear--unattended)
   "Variables that hold the state of one profile's sync.")
 
 (defun org-linear--option-variables ()
@@ -732,6 +747,7 @@ the sync too, and then continues."
              (setq org-linear--pending t))
     (org-linear--start-progress)
     (setq org-linear--busy t
+          org-linear--unattended org-linear--scheduled
           org-linear--pending nil
           org-linear--rerun nil
           org-linear--stats (list :pulled 0 :pushed 0 :created 0 :archived 0
@@ -763,7 +779,9 @@ stops every later one until `org-linear-end-stalled-sync' ends it."
                         (format-time-string "%T" (plist-get org-linear--progress :at))
                         (plist-get org-linear--progress :step))))
       (org-linear--log "Stalled: %s" text)
-      (message "Linear sync stalled: %s" text))))
+      (message "Linear sync stalled: %s" text)
+      (when org-linear--scheduled
+        (org-linear--run-failure-functions (concat "stalled: " text))))))
 
 (defun org-linear--stalled-p ()
   "Return non-nil if the running sync has made no progress for too long.
@@ -1328,7 +1346,7 @@ The file is saved only if it had no unsaved edits before."
     (dolist (name (org-linear--profile-names))
       (org-linear--with-profile name
         (push (cons name (run-with-timer 60 org-linear-pull-interval
-                                         (org-linear--bound #'org-linear--timer-sync)))
+                                         (org-linear--bound #'org-linear--scheduled-sync)))
               org-linear--timers)
         (dolist (buffer (org-linear--mirror-buffers))
           (with-current-buffer buffer
@@ -1370,6 +1388,12 @@ project, as `org-linear-set-project' does.
   (org-linear--with-profile org-linear--buffer-profile
     (unless org-linear--saving
       (run-with-idle-timer 0.5 nil (org-linear--bound #'org-linear-sync)))))
+
+(defun org-linear--scheduled-sync ()
+  "Run `org-linear--timer-sync' as the timer of `org-linear-auto-sync-mode'.
+A failure of the sync it starts runs `org-linear-failure-functions'."
+  (let ((org-linear--scheduled t))
+    (org-linear--timer-sync)))
 
 (defun org-linear--timer-sync ()
   "Sync unless the file has unsaved edits, which a save will send.
@@ -2946,8 +2970,20 @@ files in."
       (setq org-linear--busy nil
             org-linear--progress nil)
       (message "Linear sync failed: %s (M-x org-linear-show-log)" text)
+      (when org-linear--unattended
+        (setq org-linear--unattended nil)
+        (org-linear--run-failure-functions text))
       (when org-linear--pending
         (run-with-timer 5 nil (org-linear--bound #'org-linear-sync))))))
+
+(defun org-linear--run-failure-functions (text)
+  "Run `org-linear-failure-functions' for a failure described by TEXT.
+The error passed on names the profile in effect."
+  (with-demoted-errors "org-linear-failure-functions: %S"
+    (run-hook-with-args 'org-linear-failure-functions 'org-linear-sync
+                        (list 'error (format "Linear sync (%s profile) failed: %s"
+                                             (or org-linear--profile "default")
+                                             text)))))
 
 (defun org-linear--report ()
   "Report the counts of the sync that ended, if anything happened."
