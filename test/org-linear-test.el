@@ -5319,5 +5319,36 @@ file an archive in \"board/archive\"."
         (org-linear-auto-sync-mode -1)
         (remove-hook 'find-file-hook #'org-linear--maybe-enable-file-mode)))))
 
+(ert-deftest org-linear-test-scheduled-rejection-runs-hook-once-per-issue ()
+  "A rejection in a scheduled sync is reported once per issue and reason.
+It is reported again when the reason changes or after the issue was
+written successfully; a sync started by a command reports none."
+  (let* ((org-linear--reported-rejections (make-hash-table :test #'equal))
+         (org-linear--stats (list :errors 0))
+         (org-linear--profile 'personal)
+         (tasks (make-hash-table :test #'equal))
+         (write '(:type update :id "LIN-1" :fields ((title . "x"))))
+         (reported nil)
+         (org-linear-failure-functions
+          (list (lambda (job err) (push (list job (error-message-string err)) reported)))))
+    (cl-letf (((symbol-function 'org-linear--remember-rejection) #'ignore)
+              ((symbol-function 'org-linear--save-state) #'ignore)
+              ((symbol-function 'org-linear--log) #'ignore)
+              ((symbol-function 'org-linear--state-tasks) (lambda () tasks)))
+      (let ((org-linear--unattended t))
+        (funcall (org-linear--rejected-handler write #'ignore) "Invalid title")
+        (funcall (org-linear--rejected-handler write #'ignore) "Invalid title")
+        (should (= 1 (length reported)))
+        (should (eq (car (car reported)) 'org-linear-sync))
+        (should (string-match-p "personal.*LIN-1.*Invalid title" (cadr (car reported))))
+        (funcall (org-linear--rejected-handler write #'ignore) "Another reason")
+        (should (= 2 (length reported)))
+        (org-linear--after-write "LIN-1" nil nil)
+        (funcall (org-linear--rejected-handler write #'ignore) "Another reason")
+        (should (= 3 (length reported))))
+      (let ((org-linear--unattended nil))
+        (funcall (org-linear--rejected-handler '(:type update :id "LIN-2") #'ignore) "No")
+        (should (= 3 (length reported)))))))
+
 (provide 'org-linear-test)
 ;;; org-linear-test.el ends here

@@ -2614,6 +2614,7 @@ write is refused if it changed since the sync read it."
   "Record BASE for object ID after a write, which left it last EDITED then."
   (puthash id (plist-put base :edited edited) (org-linear--state-objects))
   (org-linear--save-state)
+  (org-linear--forget-rejection id)
   (org-linear--count :pushed))
 
 (defun org-linear-in-place--run-object-relate (op next)

@@ -326,7 +326,16 @@ function is called with two arguments: the symbol `org-linear-sync', and
 the error, as `condition-case' binds it, whose message names the profile.
 It runs once per failed sync, whether the sync failed at once or later,
 in Linear's answer, and once when such a sync finds the running one
-stalled.  An error in a function is shown and does not stop the sync.")
+stalled.  It also runs when Linear rejects a write inside such a sync,
+once per issue and reason: a rejection that stands is not reported again
+until its reason changes or the issue has been written.  An error in a
+function is shown and does not stop the sync.")
+
+(defvar org-linear--reported-rejections (make-hash-table :test #'equal)
+  "Rejections already passed to `org-linear-failure-functions'.
+Keys are (PROFILE . ISSUE), ISSUE being the issue's ID or, for a new
+issue, its title; values are Linear's reason.  A standing rejection is
+reported once; an entry is dropped when its issue is written.")
 
 (defvar org-linear--scheduled nil
   "Non-nil while the timer of `org-linear-auto-sync-mode' starts a sync.")
@@ -2883,6 +2892,7 @@ that title and no Linear ID counts."
   "Record BASE for issue ID after a write, which left it last EDITED then."
   (puthash id (plist-put base :edited edited) (org-linear--state-tasks))
   (org-linear--save-state)
+  (org-linear--forget-rejection id)
   (org-linear--count :pushed))
 
 (defun org-linear--refused-handler (next)
@@ -2904,7 +2914,24 @@ not sent again while later edits still go through."
                      message)
     (org-linear--remember-rejection op)
     (org-linear--save-state)
+    (org-linear--report-rejection op message)
     (funcall next)))
+
+(defun org-linear--report-rejection (op message)
+  "Report Linear's rejection of OP with MESSAGE, if no command started the sync.
+Run `org-linear-failure-functions' once per issue and MESSAGE, as
+`org-linear--reported-rejections' records."
+  (when org-linear--unattended
+    (let* ((issue (or (plist-get op :id) (plist-get (plist-get op :view) :title)))
+           (key (cons org-linear--profile issue)))
+      (unless (equal (gethash key org-linear--reported-rejections) message)
+        (puthash key message org-linear--reported-rejections)
+        (org-linear--run-failure-functions
+         (format "Linear rejected the %s of %s: %s" (plist-get op :type) issue message))))))
+
+(defun org-linear--forget-rejection (id)
+  "Forget the reported rejection of issue or object ID, which was written."
+  (remhash (cons org-linear--profile id) org-linear--reported-rejections))
 
 (defun org-linear--not-found-p (message)
   "Return non-nil if MESSAGE, Linear's error, says the object does not exist."
