@@ -3709,14 +3709,16 @@ It is a plist: :index is the index, :pos where the next step starts,
 :stack the headings above it and :done non-nil once it is complete.  The
 index is a plist: :tasks maps issue IDs to issue heading markers,
 :projects maps project IDs (or \"none\") to project heading markers,
-:duplicates holds issue IDs with more than one heading, :new lists the
-markers of issue headings not yet in Linear, and :pending holds the IDs
-their creation was sent with.  With a hierarchy, :milestones maps
-milestone IDs to milestone heading markers, :milestone-duplicates holds
-milestone IDs with more than one heading, and :new-milestones lists the
-markers of milestone headings not yet in Linear."
+the first heading of each, :project-duplicates holds project IDs with
+more than one heading, :duplicates holds issue IDs with more than one
+heading, :new lists the markers of issue headings not yet in Linear, and
+:pending holds the IDs their creation was sent with.  With a hierarchy,
+:milestones maps milestone IDs to milestone heading markers,
+:milestone-duplicates holds milestone IDs with more than one heading, and
+:new-milestones lists the markers of milestone headings not yet in Linear."
   (list :index (list :tasks (make-hash-table :test #'equal)
                      :projects (make-hash-table :test #'equal)
+                     :project-duplicates (make-hash-table :test #'equal)
                      :duplicates (make-hash-table :test #'equal)
                      :new nil
                      :pending (make-hash-table :test #'equal)
@@ -3789,9 +3791,13 @@ headings come between it and its project heading."
     (plist-put job :stack (cons (list level kind chained) stack))))
 
 (defun org-linear--index-project (index)
-  "Add the project heading at point to INDEX, if it has a project."
+  "Add the project heading at point to INDEX, if it has a project.
+A second heading of a project already indexed leaves the first in place
+and records the project among INDEX's :project-duplicates."
   (when-let* ((id (org-entry-get nil "LINEAR_PROJECT")))
-    (puthash id (org-linear--marker) (plist-get index :projects))))
+    (if (gethash id (plist-get index :projects))
+        (puthash id t (plist-get index :project-duplicates))
+      (puthash id (org-linear--marker) (plist-get index :projects)))))
 
 (defun org-linear--index-task (index uuid)
   "Add the heading at point, of the issue UUID, to INDEX."
@@ -4164,13 +4170,18 @@ the merged values; PUSHED lists (FIELD . VALUE) to send, in order."
 Return the edits to send.  The outcome is the heading's
 `org-linear-outcome-property' and the target date its DEADLINE; they
 merge three-way as a milestone's fields do, the last synced values kept
-in the state's objects."
+in the state's objects.  A project with more than one heading is not
+merged, since its headings may disagree: one without the outcome would
+clear Linear's summary."
   (let (edits)
     (dolist (project projects)
-      (when-let* ((id (alist-get 'id project))
-                  (marker (gethash id (plist-get index :projects)))
-                  (edit (org-linear--merge-project project marker)))
-        (push edit edits)))
+      (let ((id (alist-get 'id project)))
+        (if (gethash id (plist-get index :project-duplicates))
+            (org-linear--log "Not synced: the project \"%s\" has more than one heading; merge them into one"
+                             (alist-get 'title project))
+          (when-let* ((marker (gethash id (plist-get index :projects)))
+                      (edit (org-linear--merge-project project marker)))
+            (push edit edits)))))
     (nreverse edits)))
 
 (defun org-linear--merge-project (project marker)

@@ -125,7 +125,7 @@ A large board makes a large file, which Org is slow to edit. Set ~org-linear-pro
 The identifier, the issue's internal ID and its URL are kept in the =LINEAR_ID=, =LINEAR_UUID= and =LINEAR_URL= properties. The sync maintains them; do not edit them.
 
 #+vindex: org-linear-outcome-property
-A project's heading holds its ID in =LINEAR_PROJECT=. Its =OUTCOME= property (~org-linear-outcome-property~) is the project's summary, the one line stating the end state it aims at, and its =DEADLINE= the project's target date. These two merge both ways as an issue's fields do; removing the property clears the summary. The project's name follows Linear: renaming the heading does not rename the project.
+A project's heading holds its ID in =LINEAR_PROJECT=. Its =OUTCOME= property (~org-linear-outcome-property~) is the project's summary, the one line stating the end state it aims at, and its =DEADLINE= the project's target date. These two merge both ways as an issue's fields do; removing the property clears the summary. A project with more than one heading merges neither field, since one heading's missing =OUTCOME= would clear the summary: its issues go under the first heading, and the log says to merge the headings into one. The project's name follows Linear: renaming the heading does not rename the project.
 
 Tags that name neither a team member nor a label are yours: the sync leaves them alone and never sends them. A label's tag is its name with every character Org does not allow in tags replaced by =_=, so the label =requested-by:peter= becomes the tag =requested_by_peter=. A tag you add sends the label of that name that the issue's team can use; if several can, it is logged and not sent.
 

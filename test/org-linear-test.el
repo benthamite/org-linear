@@ -3887,6 +3887,26 @@ It lands at LEVEL, as a user's refile would leave it."
       (org-linear-test--sync)
       (should (equal (alist-get 'description (gethash "p-a" org-linear-test--projects)) "")))))
 
+(ert-deftest org-linear-test-mirror-project-second-heading-changes-nothing ()
+  "A second heading of a project, without its outcome, does not clear the summary.
+The first heading stays the project's, and the log names the duplicate."
+  (org-linear-test--with-board
+    (puthash "p-a" '((id . "p-a") (description . "Ship A") (updatedAt . "2026-10-30T09:00:00Z"))
+             org-linear-test--projects)
+    (org-linear-test--sync)
+    (with-current-buffer (find-buffer-visiting org-linear-file)
+      (org-linear-test--editing
+        (goto-char (point-max))
+        (insert "* Project A\n:PROPERTIES:\n:LINEAR_PROJECT: p-a\n:END:\n")
+        (save-buffer)))
+    (org-linear-test--sync)
+    (should (equal (alist-get 'description (gethash "p-a" org-linear-test--projects)) "Ship A"))
+    (should-not (org-linear-test--calls "OrgLinearProjectUpdate"))
+    (should (string-match-p "\"Project A\" has more than one heading" (org-linear-test--log)))
+    (should (equal (org-linear-test--project-heading-value
+                    "Project A" (lambda () (org-entry-get nil "OUTCOME")))
+                   "Ship A"))))
+
 (ert-deftest org-linear-test-mirror-project-create ()
   "In the mirror, a new project is created in Linear and its heading added."
   (org-linear-test--with-board
